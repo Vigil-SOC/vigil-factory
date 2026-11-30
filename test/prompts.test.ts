@@ -443,3 +443,30 @@ describe('a deployment\'s release line and sibling repos', () => {
     expect(implementPrompt(task)).not.toMatch(/backport/i);
   });
 });
+
+describe('attribution trailers in prompts', () => {
+  it('omits the attribution section when no trailers are given, and includes exact lines when given', () => {
+    expect(implementPrompt(task)).not.toContain('Attribution trailers');
+    const trailers = [
+      'Requested-by: Jane Doe <42+janedoe@users.noreply.github.com>',
+      'Epic: #5421',
+      'Closes: #12',
+      'Operator: alice',
+    ];
+    const impl = implementPrompt(task, [], undefined, trailers);
+    expect(impl).toContain('## Attribution trailers');
+    expect(impl).toContain(trailers.join('\n'));
+    expect(impl).toContain('partial slice');
+
+    const goal = goalPrompt({
+      goal: { issueNumber: 9, title: 'Ship v2', url: 'https://github.com/o/r/issues/9' },
+      merged: [],
+      declined: [],
+      principles: 'Be good.',
+      budget: { maxRunMinutes: 90 },
+      trailers: ['Requested-by: @janedoe', 'Operator: alice'],
+    });
+    expect(goal).toContain('## Attribution trailers');
+    expect(goal).toContain('Requested-by: @janedoe\nOperator: alice');
+  });
+});

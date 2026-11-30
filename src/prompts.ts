@@ -278,11 +278,32 @@ These environment variables are set on this machine. When the live test needs th
 ${list}`;
 }
 
-export function implementPrompt(task: Task, credentials: AgentCredential[] = [], verification: Verification = NO_POLICY): string {
+function trailersSection(trailers?: string[], opts: { mayBePartial?: boolean } = {}): string {
+  if (!trailers || trailers.length === 0) return '';
+  const partialNote = opts.mayBePartial
+    ? ' (if the grooming notes scope only a partial slice of the issue, drop `Closes:` and use `Part of #…` instead)'
+    : '';
+  return `
+
+## Attribution trailers
+
+End your commit messages and PR description with this exact trailer block${partialNote}:
+
+\`\`\`
+${trailers.join('\n')}
+\`\`\``;
+}
+
+export function implementPrompt(
+  task: Task,
+  credentials: AgentCredential[] = [],
+  verification: Verification = NO_POLICY,
+  trailers?: string[],
+): string {
   return `Implement the GitHub issue below and open a PR that resolves it (reference "Closes #${task.issueNumber}").
 
 How we like to work in this repo:
-${workingRules(verification)}${verifySection(verification)}${credentialsSection(credentials)}
+${workingRules(verification)}${verifySection(verification)}${credentialsSection(credentials)}${trailersSection(trailers, { mayBePartial: true })}
 
 ## Issue #${task.issueNumber}: ${task.title}
 ${task.url}
@@ -381,6 +402,7 @@ export function goalPrompt(opts: {
   budget: RunBudget;
   credentials?: AgentCredential[];
   verification?: Verification;
+  trailers?: string[] | undefined;
 }): string {
   const verification = opts.verification ?? NO_POLICY;
   const n = opts.goal.issueNumber;
@@ -411,7 +433,7 @@ GOAL: advanced — you opened a PR.
 GOAL: reached — the goal is already true in the code as it stands and nothing left is worth a PR. Open none, and say what makes it true, citing the code. The factory closes the goal; a reply there takes it up again.
 GOAL: blocked — nothing worth a PR can be built until a person decides or provides something. Open no PR, and name that one thing and what it unblocks; do not send back a list of questions a reasonable default would settle. The factory waits for a reply on the goal.
 
-Everything else in your reply becomes the factory's comment on the goal, so write it to the people steering it.${verifySection(verification)}${credentialsSection(opts.credentials ?? [])}${merged}${declined}
+Everything else in your reply becomes the factory's comment on the goal, so write it to the people steering it.${verifySection(verification)}${credentialsSection(opts.credentials ?? [])}${trailersSection(opts.trailers)}${merged}${declined}
 
 ## Principles
 

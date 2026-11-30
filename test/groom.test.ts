@@ -660,9 +660,10 @@ describe('refiling a closed issue in another repo', () => {
     expect(parseGroomReply('Later.\n\nVERDICT: needs-work\nREFILE: the wrapper repo')!.refileUnread).toBeUndefined();
   });
 
-  it('the copy opens with where it came from and who filed it', () => {
+  it('the copy opens with where it came from and who filed it (preferring resolved requester over factory author)', () => {
     const t = { ...task(3, 'Meter usage per seat.'), author: 'outsider' };
     expect(refiledBody(t)).toBe('Moved from https://github.com/o/r/issues/3, filed by @outsider.\n\nMeter usage per seat.');
+    expect(refiledBody({ ...t, author: 'acme-factory[bot]' }, 'epowell101')).toBe('Moved from https://github.com/o/r/issues/3, filed by @epowell101.\n\nMeter usage per seat.');
     expect(refiledBody(task(3, 'Meter usage per seat.'))).toBe('Moved from https://github.com/o/r/issues/3.\n\nMeter usage per seat.');
   });
 
