@@ -63,8 +63,16 @@ fi
 grep -q 'HOME/.local/bin' "$HOME/.profile" 2>/dev/null || echo 'export PATH="$HOME/.local/bin:$PATH"' >> "$HOME/.profile"
 
 # The token for the clone, the fetches and the agents' pushes: GH_TOKEN in
-# .env, the VM's own (README). Nothing falls back to another login.
+# .env, or a freshly minted GitHub App installation token when FACTORY_GH_APP_ID
+# is set and the engine is already installed. Nothing falls back to another login.
 token="$(grep -E '^[[:space:]]*GH_TOKEN[[:space:]]*=' "$DIR/.env" 2>/dev/null | tail -1 | cut -d= -f2- | tr -d "\"' ")" || true
+if [[ -z "$token" ]] && grep -qE '^[[:space:]]*FACTORY_GH_APP_ID[[:space:]]*=[[:space:]]*[^[:space:]]' "$DIR/.env" 2>/dev/null; then
+  for bin in "$DIR/bin/factory.mjs" "$DIR"/node_modules/*/bin/factory.mjs "$DIR"/node_modules/@*/*/bin/factory.mjs; do
+    if [[ -f "$bin" ]]; then
+      token="$(cd "$DIR" && node "$bin" token 2>/dev/null)" && break
+    fi
+  done
+fi
 
 # Every two hours at :47, off the Actions schedule (17 */2). The tick's own
 # lock makes one still running when the next is due skip; without GH_TOKEN it

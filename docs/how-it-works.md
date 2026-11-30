@@ -1327,6 +1327,48 @@ is pushing the other way, and how often does an agent asked to simplify grow the
 This is the dataset for deciding what V2 should be (e.g. automerge for classes of
 tasks whose historical human-rejection rate is ~zero).
 
+## Attribution and GitHub App identity
+
+When the factory files child issues, commits code, and opens pull requests under one
+shared runner account, the person who requested the work would otherwise disappear after
+the epic. The factory carries the attribution chain end to end:
+
+- **Child issues**: when an epic is groomed and its children are filed, each child opens
+  with `Part of #<epic>` and `Requested-by: @<requester>`. Older child issues without
+  `Requested-by:` still resolve their requester from the parent epic at pickup.
+  Factory-originated issues (dependency drops, environment blockers) omit `Requested-by:`.
+- **Commits and PR descriptions**: commits on the local `claude-code` worker (via a
+  repo-local `prepare-commit-msg` hook) and every PR description (stamped mechanically
+  by the controller once the PR opens) end with a standard git trailer block:
+
+```text
+Requested-by: Jane Doe <12345+janedoe@users.noreply.github.com>
+Epic: #5421
+Closes: #5422
+Operator: alice
+Factory-run: <agent-id>
+```
+
+  `Requested-by` uses GitHub's noreply address (`<id>+<login>@users.noreply.github.com`)
+  so personal email addresses never enter public git history while keeping the GitHub
+  login machine-readable. It is intentionally `Requested-by` rather than `Co-authored-by`,
+  which GitHub and readers interpret as code authorship. Partial-slice PRs that open with
+  `Part of #N` keep that link and do not get `Closes: #N` forced onto them. Setting the
+  target repository's squash-merge default commit message to **"Pull request title and
+  description"** preserves this trailer block on the default branch for release notes.
+- **No personal email in local commits**: `claude-code` workspaces always configure
+  repo-local `user.name` and `user.email` from the runner's GitHub noreply identity
+  instead of inheriting personal addresses from `~/.gitconfig`.
+- **GitHub App identity (optional)**: set `FACTORY_GH_APP_ID` and either
+  `FACTORY_GH_APP_PRIVATE_KEY` or `FACTORY_GH_APP_PRIVATE_KEY_PATH` (plus optional
+  `FACTORY_GH_APP_INSTALLATION_ID` and `FACTORY_OPERATOR` / `identity.operator` in
+  `factory.config.json`). The factory authenticates as `<app-slug>[bot]`, minting and
+  refreshing 1-hour installation tokens automatically while keeping the App private key
+  out of coding-agent and container environments. Setting `identity.app` (or
+  `FACTORY_GH_APP_SLUG`) lets human-token runners and App runners trust each other's
+  factory comments during a migration. `npm run factory -- token` prints a fresh
+  installation token for shell wrappers (`tick.sh`, `babysit.sh`).
+
 ## Architecture
 
 ```
@@ -1335,6 +1377,8 @@ src/types.ts       CodingWorker / WorkSource boundaries + telemetry records
 src/worker.ts      CursorWorker (Cursor Cloud Agents v1 API) — the only Cursor-aware file
 src/claudeCodeWorker.ts  ClaudeCodeWorker: a clone per session, `claude -p` in it
                    Every agent is pinned to one `startingRef`, resolved per tick
+src/attribution.ts Requested-by resolution, child issue headers, git/PR trailer formatting
+src/githubApp.ts   GitHub App RS256 JWT + cached auto-refreshing installation tokens
 src/workSource.ts  GitHubIssueSource (incl. writing groom verdicts back to issues)
 src/groom.ts       verdict labels + fingerprint, backlog filters, VERDICT parsing
 src/environment.ts unread-PR bookkeeping + report freshness for the environment phase
@@ -1347,9 +1391,9 @@ src/selector.ts    wip + assignee filters, SELECTED-line parsing (mechanical onl
 src/prompts.ts     groom + selector + implementer + environment + simplify + review + goal prompts  ← factory policy
 src/state.ts       capacity gate (open PRs + in-flight runs), outcome reconciliation
 src/controller.ts  the tick
-src/github.ts      thin `gh` CLI wrapper
+src/github.ts      thin `gh` CLI wrapper (supports both gh/PAT and GitHub App auth)
 src/telemetry.ts   JSONL groom/run/outcome log
-src/cli.ts         run / groom / select / env / simplify / review / deps / security / goals / status / abort
+src/cli.ts         run / groom / select / env / simplify / review / deps / security / goals / status / token / abort
 ```
 
 Non-goals (V1, on purpose): custom agent runtime, custom sandboxes, multi-agent

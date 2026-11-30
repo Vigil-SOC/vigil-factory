@@ -28,8 +28,16 @@ while IFS= read -r line; do
   value="${value#[\"\']}"; value="${value%[\"\']}"
   [[ -n "${!key+x}" ]] || export "$key=$value"
 done < <(cat .env 2>/dev/null)
-if [[ -z "${GH_TOKEN:-}" ]]; then
-  echo "[$(date -u +%FT%TZ)] babysit not started: GH_TOKEN is unset in $ROOT/.env" >> telemetry/launchd.log
+if [[ -n "${FACTORY_GH_APP_ID:-}" ]]; then
+  GH_TOKEN="$(node "$ENGINE/bin/factory.mjs" token)" || {
+    echo "[$(date -u +%FT%TZ)] babysit not started: failed to mint GitHub App installation token" >> telemetry/launchd.log
+    exit 3
+  }
+  export GH_TOKEN
+  # Keep the App's long-lived private key out of the babysitter Claude session.
+  unset FACTORY_GH_APP_PRIVATE_KEY FACTORY_GH_APP_PRIVATE_KEY_PATH
+elif [[ -z "${GH_TOKEN:-}" ]]; then
+  echo "[$(date -u +%FT%TZ)] babysit not started: neither GH_TOKEN nor FACTORY_GH_APP_ID is set in $ROOT/.env" >> telemetry/launchd.log
   exit 3
 fi
 export DISABLE_AUTOUPDATER=1

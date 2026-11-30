@@ -14,7 +14,7 @@ something, and the design assumes it can be.
 
 | Asset | Where it lives | What it gives |
 | --- | --- | --- |
-| `FACTORY_GH_TOKEN` (or the `gh` login) | Actions secret; the tick's environment | Push branches, open, label, close and merge PRs, and comment on the target repo; file issues in each repo in `groom.refileRepos`; read its alerts and, with the right scope, its private advisories |
+| `FACTORY_GH_TOKEN` (or `FACTORY_GH_APP_*`, or the `gh` login) | Actions secret; the tick's environment | Push branches, open, label, close and merge PRs, and comment on the target repo; file issues in each repo in `groom.refileRepos`; read its alerts and, with the right scope, its private advisories |
 | `CURSOR_API_KEY`, `CLAUDE_CODE_OAUTH_TOKEN` | Actions secrets; `.env` | Spend on the Cursor account or Claude subscription |
 | `worker.agentEnv` credentials | Same | Spend, and whatever the named service allows |
 | The target repository | GitHub | Its default branch, releases, and every secret its own workflows can read |
@@ -90,6 +90,13 @@ This is a mitigation, not a boundary.
 
 **Spend is bounded.** `maxConcurrentJobs`, `maxRunMinutes`, and `review.maxPerTick`
 cap how much work is in flight and for how long.
+
+**GitHub App private keys stay out of coding agents.** When running with GitHub App
+credentials (`FACTORY_GH_APP_ID` + `FACTORY_GH_APP_PRIVATE_KEY` or `_PATH`), the
+controller mints 1-hour installation tokens and strips the private key variables from
+agent and container environments (`src/claudeCodeWorker.ts`). A `Requested-by:` line on
+an issue is trusted only when the issue was filed by a trusted author (runner, org
+member, or bot), so an external issue author cannot spoof attribution.
 
 **State is on GitHub.** The factory keeps no database; its decisions are labels and
 signed comments anyone can read and audit.

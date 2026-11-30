@@ -30,8 +30,9 @@
 
 import { resolve } from 'node:path';
 import type { CodingWorker, CurrentRun, DepsRecord, EnvRecord, GoalRecord, GroomRecord, ReviewRecord, RunHandle, RunRecord, RunResult, SecurityRecord, SimplifyRecord, Task, TokenUsage } from './types.ts';
-import { agentCredentials, backportLabelOn, claudeBin, epicGroomModel, githubTokenForAgents, goalModel, reviewModel, loadConfig, loadDotEnv, loadPrinciples, loadVerification, projectRoot, repoSlug, requireCursorApiKey, type FactoryConfig } from './config.ts';
+import { agentCredentials, backportLabelOn, claudeBin, epicGroomModel, githubTokenForAgents, goalModel, operatorLogin, reviewModel, loadConfig, loadDotEnv, loadPrinciples, loadVerification, projectRoot, repoSlug, requireCursorApiKey, type FactoryConfig } from './config.ts';
 import { RunBudgetExceeded } from './types.ts';
+import { appendTrailers, attributionTrailers, isPartialSliceBody, resolveRequester, type Attribution, type AttributionTask } from './attribution.ts';
 import { CursorWorker } from './worker.ts';
 import { ClaudeCodeWorker } from './claudeCodeWorker.ts';
 import { GitHubIssueSource } from './workSource.ts';
@@ -40,7 +41,7 @@ import { Telemetry } from './telemetry.ts';
 import { filterAssigned, filterClaimed, filterDrafts, filterEpics, parseSelection, type Selection } from './selector.ts';
 import { BOOT_CHECK_PROMPT, depsPrompt, environmentPrompt, fixChecksPrompt, forkFixChecksPrompt, missingChecksPrompt, resolveConflictsPrompt, goalPrompt, groomEpicPrompt, groomPrompt, implementPrompt, type GroomExtras, trackEpicPrompt, reviewPrompt, securityPrompt, selectPrompt, simplifyPrompt } from './prompts.ts';
 import { factoryComment, isFactoryComment, groomState, isBlocker, isEpic, isGroomed, needsGroom, queueOrder, openChildren, openIssues, listedRepoIn, parseGroomReply, readRefiled, lastBackportMark, settlesDirection, stampExtrasFor, unaccountedBlockers, verdict, type GroomLabels, type GroomReply, type OpenIssues, type StampExtras } from './groom.ts';
-import { type LabelHistory, type PrCheck, addPrLabels, issueLabels, labelHistory, removeIssueLabels, approveHeldRuns, awaitPrChecks, closeIssue, closePr, closePrQuietly, commentOnIssue, commentOnPr, createIssue, createPr, defaultBranchHead, ensureLabel, findPrByBranch, ghLogin, annotateAdvisory, dismissCodeScanningAlert, listAcceptedReports, listAdvisoryReports, listAllIssuesByLabel, listCodeScanningAlerts, listDependabotAlerts, listDependabotPrs, listOpenPrs, listPrsByLabel, listPrsForReview, markPrReady, matchingBranch, mergePr, prChecks, prMergeable, reopenPr, requiredChecks, userId, viewPr, viewPrForReview, collaboratorPermission, type PrData } from './github.ts';
+import { type LabelHistory, type PrCheck, addPrLabels, configureGitHub, editPrBody, fetchIssueAuthor, freshGitHubToken, hasGitHubAppAuth, issueLabels, labelHistory, removeIssueLabels, approveHeldRuns, awaitPrChecks, closeIssue, closePr, closePrQuietly, commentOnIssue, commentOnPr, createIssue, createPr, defaultBranchHead, ensureLabel, findPrByBranch, ghLogin, annotateAdvisory, dismissCodeScanningAlert, listAcceptedReports, listAdvisoryReports, listAllIssuesByLabel, listCodeScanningAlerts, listDependabotAlerts, listDependabotPrs, listOpenPrs, listPrsByLabel, listPrsForReview, markPrReady, matchingBranch, mergePr, prChecks, prMergeable, reopenPr, requiredChecks, trustedAuthors, userId, userProfile, viewPr, viewPrForReview, collaboratorPermission, type PrData } from './github.ts';
 import { ENV_AGENT_MARK, environmentChangedAt, filedIssueBody, parseEnvReport, recentVerdicts, skipReason, unreadFactoryPrs, withOpenedThisTick, workerSkipReason, type UnreadPrs } from './environment.ts';
 import { declinedSimplifications, recentlyMergedFactoryPrs, shrinks, skipReason as simplifySkipReason } from './simplify.ts';
 import { goalAgentName, goalComment, goalHistory, goalOfBranch, goalQueue, isGoal, parseGoalReply, type GoalOutcome } from './goals.ts';
@@ -62,10 +63,57 @@ interface FactoryContext {
 export function buildContext(): FactoryContext {
   loadDotEnv();
   const config = loadConfig();
+  configureGitHub({ repo: repoSlug(config), appSlug: config.identity.app });
   const telemetry = new Telemetry(resolve(projectRoot, config.telemetryDir));
   const state = new FactoryState(config, telemetry, resolve(projectRoot, config.telemetryDir));
   const source = new GitHubIssueSource(config);
   return { config, telemetry, state, source };
+}
+
+async function resolveOperator(config: FactoryConfig): Promise<string | null> {
+  const configured = operatorLogin(config);
+  if (configured) return configured;
+  const me = await ghLogin().catch(() => null);
+  return operatorLogin(config, me);
+}
+
+async function resolveTaskAttribution(
+  config: FactoryConfig,
+  task: Task,
+  open?: Map<number, Task>,
+): Promise<Attribution> {
+  const repo = repoSlug(config);
+  const [trusted, operator] = await Promise.all([
+    trustedAuthors(repo).catch(() => undefined),
+    resolveOperator(config),
+  ]);
+  let res = resolveRequester(task, { open, trusted });
+  if (res.needsEpicLookup) {
+    const parent = await fetchIssueAuthor(repo, res.needsEpicLookup);
+    if (parent) {
+      const lookup = new Map<number, AttributionTask>([
+        [res.needsEpicLookup, { body: parent.body, author: parent.author ?? undefined }],
+      ]);
+      res = resolveRequester(task, { open: lookup, trusted });
+    }
+  }
+  const requestedBy = res.login
+    ? await userProfile(res.login).catch(() => ({ login: res.login!, name: null, id: null }))
+    : null;
+  return { requestedBy, epic: res.epic, operator };
+}
+
+async function stampPrTrailers(repo: string, prUrl: string, trailers: string[], existingBody?: string): Promise<void> {
+  if (trailers.length === 0) return;
+  try {
+    const current = existingBody ?? (await viewPr(repo, prUrl)).body;
+    const updated = appendTrailers(current, trailers);
+    if (updated.trimEnd() !== current.replace(/\r\n/g, '\n').trimEnd()) {
+      await editPrBody(repo, prUrl, updated);
+    }
+  } catch (err) {
+    log(`could not stamp attribution trailers on ${prUrl}: ${(err as Error).message}`);
+  }
 }
 
 /**
@@ -93,19 +141,31 @@ export async function buildWorker(config: FactoryConfig): Promise<CodingWorker> 
       // only Cursor's VMs need the values carried across.
       return new CursorWorker({ ...common, apiKey: requireCursorApiKey(), envVars: credentials.values, pollIntervalSeconds: config.worker.pollIntervalSeconds });
     case 'claude-code': {
+      const repo = repoSlug(config);
+      const useAppAuth = hasGitHubAppAuth();
       const worker = new ClaudeCodeWorker({
         ...common,
         maxRunMinutes: config.worker.localMaxRunMinutes ?? config.worker.maxRunMinutes,
         bin: claudeBin(),
         workRoot: resolve(projectRoot, config.telemetryDir, 'workspaces'),
-        ghToken: githubTokenForAgents(),
+        ghToken: useAppAuth ? await freshGitHubToken(repo) : githubTokenForAgents(),
+        ...(useAppAuth ? { resolveGhToken: () => freshGitHubToken(repo) } : {}),
         pauseAtUsagePercent: config.worker.pauseAtUsagePercent ?? null,
         maxSessions: config.worker.localMaxSessions ?? 1,
         containers: config.worker.containers === true,
       });
       const version = await worker.check();
-      log(`claude-code worker: ${version}; agents ${githubTokenForAgents() ? 'push with GH_TOKEN' : "push with this machine's own git/gh login"}`);
+      const pushAuth = useAppAuth
+        ? 'push with GitHub App installation tokens'
+        : githubTokenForAgents()
+          ? 'push with GH_TOKEN'
+          : "push with this machine's own git/gh login";
+      log(`claude-code worker: ${version}; agents ${pushAuth}`);
       return worker;
+    }
+    default: {
+      const _never: never = config.worker.kind;
+      throw new Error(`unsupported worker kind: ${String(_never)}`);
     }
   }
 }
@@ -533,10 +593,13 @@ export async function runEnvironmentPhase(
   const prUrls = unread.fresh.slice(0, config.environment.maxPrsPerPass);
   log(`environment: reading ${prUrls.length} factory PR(s) for verification the agents could not run: ${prUrls.join(' ')}`);
 
+  const operator = await resolveOperator(config);
+  const commitTrailers = attributionTrailers({ operator });
   const startedAt = new Date().toISOString();
   const handle = await worker.start(environmentPrompt(prUrls, verdicts, agentCredentials(config).present, loadVerification(config)), {
     autoCreatePR: true,
     name: 'factory-env',
+    commitTrailers,
   });
 
   const record = async (over: Partial<EnvRecord>): Promise<EnvRecord> => {
@@ -572,6 +635,7 @@ export async function runEnvironmentPhase(
   if (opened) {
     await ensureLabel(repoSlug(config), config.labels.environmentPr, '1D76DB', 'Cloud-agent environment, opened by the software factory');
     await addPrLabels(repoSlug(config), opened, [config.labels.environmentPr]);
+    await stampPrTrailers(repoSlug(config), opened, attributionTrailers({ operator, factoryRun: handle.agentId }));
   }
   // The one rule the factory checks itself: the machine the PR describes boots
   // an agent carrying the implementers' credentials. One that does not is
@@ -699,8 +763,10 @@ export async function runSimplifyPhase(ctx: FactoryContext, worker: CodingWorker
   }
 
   log(`simplify: looking for one simplification PR at ${baseSha?.slice(0, 8) ?? 'the default branch'}`);
+  const operator = await resolveOperator(config);
+  const commitTrailers = attributionTrailers({ operator });
   const startedAt = new Date().toISOString();
-  const handle = await worker.start(await simplifyPromptFor(ctx), { autoCreatePR: true, name: 'factory-simplify' });
+  const handle = await worker.start(await simplifyPromptFor(ctx), { autoCreatePR: true, name: 'factory-simplify', commitTrailers });
 
   const record = async (over: Partial<SimplifyRecord>): Promise<SimplifyRecord> => {
     const full: SimplifyRecord = {
@@ -734,7 +800,8 @@ export async function runSimplifyPhase(ctx: FactoryContext, worker: CodingWorker
     return record({ outcome: 'no-change' });
   }
 
-  const { additions, deletions } = await viewPr(repo, prUrl);
+  const pr = await viewPr(repo, prUrl);
+  const { additions, deletions } = pr;
   if (!shrinks({ additions, deletions })) {
     await closePr(repo, prUrl, factoryComment(
       `🏭 **Factory simplification — closed.** A simplification PR has to remove more lines than it adds; this one adds ${additions} and removes ${deletions}. The branch is left for anyone who wants it. The next pass starts over once the code changes.`));
@@ -744,6 +811,7 @@ export async function runSimplifyPhase(ctx: FactoryContext, worker: CodingWorker
 
   await ensureLabel(repo, config.labels.simplifyPr, 'FBCA04', 'Simplification opened by the software factory; removes more than it adds');
   await addPrLabels(repo, prUrl, [config.labels.simplifyPr]);
+  await stampPrTrailers(repo, prUrl, attributionTrailers({ operator, factoryRun: handle.agentId }), pr.body);
   log(`simplify: opened ${prUrl} (−${deletions} +${additions}); it awaits a human and does not spend an implementer slot.`);
   return record({ outcome: 'pr-opened', prUrl, additions, deletions });
 }
@@ -772,7 +840,7 @@ export async function goalInputs(config: FactoryConfig, tasks: Task[]): Promise<
   return { skip: queue.due.length === 0 ? `none of the ${goals.length} goal(s) is due a pass` : null, ...queue, prs };
 }
 
-function goalPromptFor(config: FactoryConfig, goal: Task, prs: PrData[], principles: string): string {
+function goalPromptFor(config: FactoryConfig, goal: Task, prs: PrData[], principles: string, trailers?: string[]): string {
   const { merged, declined } = goalHistory(goal.issueNumber, prs);
   return goalPrompt({
     goal,
@@ -782,6 +850,7 @@ function goalPromptFor(config: FactoryConfig, goal: Task, prs: PrData[], princip
     budget: config.worker,
     credentials: agentCredentials(config).present,
     verification: loadVerification(config),
+    trailers,
   });
 }
 
@@ -855,11 +924,14 @@ async function goalPass(ctx: FactoryContext, worker: CodingWorker, goal: Task, p
   const n = goal.issueNumber;
   const startedAt = new Date().toISOString();
   const model = goalModel(config);
+  const attr = await resolveTaskAttribution(config, goal);
+  const promptTrailers = attributionTrailers(attr);
   // The implementers' credentials and machine: this agent builds the repo's
   // own code, as they do. Named after the goal, which names its branch.
-  const handle = await worker.start(goalPromptFor(config, goal, prs, principles), {
+  const handle = await worker.start(goalPromptFor(config, goal, prs, principles, promptTrailers), {
     autoCreatePR: true,
     name: goalAgentName(n),
+    commitTrailers: promptTrailers,
     ...(model ? { model } : {}),
   });
 
@@ -929,6 +1001,7 @@ async function goalPass(ctx: FactoryContext, worker: CodingWorker, goal: Task, p
   const { url: prUrl, number, additions, deletions } = pr;
   const reviewed = await reviewsGoalPasses(config);
   await addPrLabels(repo, prUrl, [config.labels.goal]);
+  await stampPrTrailers(repo, prUrl, attributionTrailers({ ...attr, factoryRun: handle.agentId }), pr.body);
   if (reviewed) await addPrLabels(repo, prUrl, [config.labels.reviewing]).catch((err: Error) => log(`goals: could not hold ${prUrl} from review while its checks run — ${err.message}`));
   try {
     const next = reviewed
@@ -1533,9 +1606,11 @@ export async function runDepsPhase(ctx: FactoryContext, worker: CodingWorker): P
   }
 
   log(`deps: batching ${offered.length} Dependabot PR(s): ${offered.map((p) => `#${p.number}`).join(' ')}`);
+  const operator = await resolveOperator(config);
+  const commitTrailers = attributionTrailers({ operator });
   const startedAt = new Date().toISOString();
   // No credentials, and a machine of its own: it installs releases nobody here has read.
-  const handle = await worker.start(depsPrompt(offered.map((p) => p.url)), { autoCreatePR: true, withholdCredentials: true, container: true, name: 'factory-deps' });
+  const handle = await worker.start(depsPrompt(offered.map((p) => p.url)), { autoCreatePR: true, withholdCredentials: true, container: true, name: 'factory-deps', commitTrailers });
   try {
 
     const record = async (over: Partial<DepsRecord> & { outcome: DepsRecord['outcome'] }): Promise<DepsRecord> => {
@@ -1585,6 +1660,7 @@ export async function runDepsPhase(ctx: FactoryContext, worker: CodingWorker): P
     // Labelled at once, so the review phase never takes it for someone else's.
     await ensureLabel(repo, config.labels.depsPr, '0366D6', 'Dependabot PRs batched by the software factory, lockfile regenerated');
     await addPrLabels(repo, prUrl, [config.labels.depsPr]);
+    await stampPrTrailers(repo, prUrl, attributionTrailers({ operator, factoryRun: handle.agentId }));
 
     // The batch is the runner's own PR, and the runner has write access, so an
     // Actions bump it carries meets the `.github/` rule (deps.ts).
@@ -1818,9 +1894,11 @@ export async function runSecurityPhase(ctx: FactoryContext, worker: CodingWorker
   const keys = offered.map((o) => alertKey(o.alert));
   const reports = keys.filter(isReport).length;
   log(`security: handing ${keys.length - reports} open alert(s) at ${config.security.minSeverity} or above and ${reports} reported advisor${reports === 1 ? 'y' : 'ies'} to a fixer`);
+  const operator = await resolveOperator(config);
+  const commitTrailers = attributionTrailers({ operator });
   const startedAt = new Date().toISOString();
   // No credentials, and a machine of its own: upgrading a dependency runs a release nobody here has read.
-  const handle = await worker.start(securityPromptFor(config, inputs), { autoCreatePR: true, withholdCredentials: true, container: true, name: 'factory-security' });
+  const handle = await worker.start(securityPromptFor(config, inputs), { autoCreatePR: true, withholdCredentials: true, container: true, name: 'factory-security', commitTrailers });
   try {
 
     const record = async (over: Partial<SecurityRecord> & { outcome: SecurityRecord['outcome'] }): Promise<SecurityRecord> => {
@@ -1875,6 +1953,7 @@ export async function runSecurityPhase(ctx: FactoryContext, worker: CodingWorker
     // next pass would fix again.
     await ensureLabel(repo, config.labels.securityPr, 'D93F0B', 'Fixes open security alerts; opened by the software factory');
     await addPrLabels(repo, prUrl, [config.labels.securityPr]);
+    await stampPrTrailers(repo, prUrl, attributionTrailers({ operator, factoryRun: handle.agentId }));
     // An agent that forgot its ALERTS line still named them in its PR, most likely.
     const rejected = reply.dismiss.map((d) => d.key);
     const fixed = reply.fixed.length > 0
@@ -2000,14 +2079,16 @@ async function implementNamed(ctx: FactoryContext, worker: CodingWorker, n: numb
   const { labels } = ctx.config;
   // Fetched now, not when the command began: an issue finished meanwhile may
   // have changed this one.
-  const task = (await candidateTasks(ctx)).find((t) => t.issueNumber === n);
+  const all = await candidateTasks(ctx);
+  const task = all.find((t) => t.issueNumber === n);
   if (!task) return log(`#${n}: not an open issue; skipping.`);
   if (admissible(ctx, [task], 'groom').length === 0) return log(`#${n}: claimed (${labels.issueInProgress}) or a draft; skipping.`);
   if (isEpic(task, labels)) return log(`#${n}: an epic; its children are the work, so skipping.`);
 
+  const open = new Map(all.map((t) => [t.issueNumber, t]));
   log(`implementing #${n} "${task.title}"`);
   await ctx.source.markStarted(task);
-  await runPipeline(ctx, worker, task, undefined, null).catch(async (err) => {
+  await runPipeline(ctx, worker, task, undefined, null, open).catch(async (err) => {
     log(`pipeline error for #${n}: ${(err as Error).message}`);
     await failRun(ctx, worker, task, err as Error);
   });
@@ -2065,7 +2146,9 @@ async function runImplementation(ctx: FactoryContext, worker: CodingWorker, cand
 
   // Picks fill the free slots. Re-fetch, since the groom phase just rewrote
   // some of the bodies we hold.
-  const tasks = admissible(ctx, await candidateTasks(ctx), 'implement').filter((t) => isGroomed(t, ctx.config.labels));
+  const allTasks = await candidateTasks(ctx);
+  const open = new Map(allTasks.map((t) => [t.issueNumber, t]));
+  const tasks = admissible(ctx, allTasks, 'implement').filter((t) => isGroomed(t, ctx.config.labels));
   if (tasks.length === 0) {
     log('no groomed issues available to implement. Nothing to do.');
     return [];
@@ -2080,7 +2163,7 @@ async function runImplementation(ctx: FactoryContext, worker: CodingWorker, cand
   // resolves at review time — the same as two people picking up two issues.
   const opened = await Promise.all(
     picks.map((pick) =>
-      runPipeline(ctx, worker, pick.task, pick.agentId, pick.usage).catch(async (err) => {
+      runPipeline(ctx, worker, pick.task, pick.agentId, pick.usage, open).catch(async (err) => {
         log(`pipeline error for #${pick.task.issueNumber}: ${(err as Error).message}`);
         await failRun(ctx, worker, pick.task, err as Error);
         return null;
@@ -2250,13 +2333,19 @@ async function runPipeline(
   task: Task,
   selectorAgentId: string | undefined,
   selectorUsage: TokenUsage | null,
+  open?: Map<number, Task>,
 ): Promise<string | null> {
   const { config, state } = ctx;
+  const repo = repoSlug(config);
   const startedAt = new Date().toISOString();
+  const attr = await resolveTaskAttribution(config, task, open);
+  const promptTrailers = attributionTrailers({ ...attr, closes: task.issueNumber });
+  const commitTrailers = attributionTrailers(attr);
 
-  const handle = await worker.start(implementPrompt(task, agentCredentials(config).present, loadVerification(config)), {
+  const handle = await worker.start(implementPrompt(task, agentCredentials(config).present, loadVerification(config), promptTrailers), {
     autoCreatePR: true,
     name: `factory: #${task.issueNumber} ${task.title}`.slice(0, 100),
+    commitTrailers,
   });
   const current: CurrentRun = {
     taskId: task.id,
@@ -2281,7 +2370,15 @@ async function runPipeline(
     current.prUrl = prUrl;
     state.writeRun(current);
     // An issue marked for a backport gets a PR marked for one: the target repo's copy runs on a labelled merge.
-    await addPrLabels(repoSlug(config), prUrl, [config.labels.factoryPr, ...backportLabelOn(config, task.labels)]);
+    await addPrLabels(repo, prUrl, [config.labels.factoryPr, ...backportLabelOn(config, task.labels)]);
+    const pr = await viewPr(repo, prUrl).catch(() => null);
+    const includeCloses = !pr || !isPartialSliceBody(pr.body, task.issueNumber);
+    const prTrailers = attributionTrailers({
+      ...attr,
+      ...(includeCloses ? { closes: task.issueNumber } : {}),
+      factoryRun: handle.agentId,
+    });
+    await stampPrTrailers(repo, prUrl, prTrailers, pr?.body);
   }
   const ci = prUrl ? await greenChecks(config, worker, handle, prUrl) : null;
   const usage = (await worker.usage(handle.agentId)) ?? null;

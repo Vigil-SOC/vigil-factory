@@ -37,6 +37,14 @@ fi
 echo $$ > "$LOCK/pid"
 trap 'rm -rf "$LOCK"' EXIT
 
+# If GitHub App auth is configured in .env, mint a short-lived GH_TOKEN so
+# update.sh can reach the repo; the factory refreshes tokens itself during the tick.
+if grep -qE '^[[:space:]]*FACTORY_GH_APP_ID[[:space:]]*=[[:space:]]*[^[:space:]]' "$ROOT/.env" 2>/dev/null; then
+  if app_tok="$(node "$ENGINE/bin/factory.mjs" token 2>/dev/null)"; then
+    export GH_TOKEN="$app_tok"
+  fi
+fi
+
 "$ENGINE/contrib/update.sh"
 
 LOG="telemetry/tick-claude-$(date -u +%Y%m%dT%H%M).log"
