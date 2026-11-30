@@ -3,6 +3,7 @@ import { resolve } from 'node:path';
 
 import type { ModelSpec, WorkerKind } from './types.ts';
 import type { Verification } from './prompts.ts';
+import { isBotLogin } from './attribution.ts';
 import { parseSeverity, type Severity } from './security.ts';
 
 /**
@@ -212,6 +213,14 @@ export interface FactoryConfig {
    *  its real entry point, look at every screen a change touches. Set it for a
    *  repo that is proved another way, or where a live run must never happen. */
   verify: { file?: string };
+  /** How the factory identifies itself and its operator in trailers and trust
+   *  checks. `operator` is the GitHub login stamped in the `Operator:` trailer
+   *  when the runner authenticates as a GitHub App (otherwise the runner's own
+   *  login is used). `app` is the GitHub App slug (e.g. `my-factory`) so
+   *  runners using a human token still trust child issues the App filed and
+   *  vice versa during a migration. Both can also be set via `FACTORY_OPERATOR`
+   *  and `FACTORY_GH_APP_SLUG`. */
+  identity: { operator?: string; app?: string };
   telemetryDir: string;
   staleRunHours: number;
   /** The throttle, in one number: how many jobs may exist at once, counting
@@ -377,6 +386,21 @@ export function loadConfig(root: string = projectRoot): FactoryConfig {
   config.tests ??= { keep: false };
   config.tests.keep ??= false;
   config.verify ??= {};
+  config.identity ??= {};
+  const envOperator = process.env['FACTORY_OPERATOR']?.trim();
+  if (envOperator) config.identity.operator = envOperator;
+  if (config.identity.operator !== undefined) {
+    const clean = String(config.identity.operator).trim().replace(/^@/, '');
+    if (!clean) throw new Error('identity.operator must be a non-empty GitHub login');
+    config.identity.operator = clean;
+  }
+  const envApp = process.env['FACTORY_GH_APP_SLUG']?.trim();
+  if (envApp) config.identity.app = envApp;
+  if (config.identity.app !== undefined) {
+    const clean = String(config.identity.app).trim().replace(/^app\//i, '').replace(/\[bot\]$/i, '');
+    if (!clean) throw new Error('identity.app must be a non-empty GitHub App slug');
+    config.identity.app = clean;
+  }
   config.environment ??= { enabled: true, maxPrsPerPass: 3 };
   config.environment.maxPrsPerPass ??= 3;
   if (!Number.isInteger(config.environment.maxPrsPerPass) || config.environment.maxPrsPerPass < 1) {
@@ -425,6 +449,17 @@ export function loadVerification(config: FactoryConfig, root: string = projectRo
 
 export function repoSlug(config: FactoryConfig): string {
   return `${config.repo.owner}/${config.repo.name}`;
+}
+
+/** The human operator login to record in `Operator:` trailers: configured
+ *  `identity.operator` first, otherwise the runner's own GitHub login when it
+ *  is a human account (not a GitHub App bot). */
+export function operatorLogin(config: Pick<FactoryConfig, 'identity'>, runnerLogin?: string | null): string | null {
+  if (config.identity?.operator && !isBotLogin(config.identity.operator)) {
+    return config.identity.operator;
+  }
+  if (runnerLogin && !isBotLogin(runnerLogin)) return runnerLogin;
+  return null;
 }
 
 /** The backport label for a PR, when its issue carries it: the target repo's copy runs on a labelled merge. */

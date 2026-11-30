@@ -2,7 +2,7 @@ import { mkdtempSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { resolve } from 'node:path';
 import { describe, expect, it } from 'vitest';
-import { agentCredentials, epicGroomModel, goalModel, loadConfig, loadVerification, reviewModel } from '../src/config.ts';
+import { agentCredentials, epicGroomModel, goalModel, loadConfig, loadVerification, operatorLogin, reviewModel } from '../src/config.ts';
 
 function configDir(worker: Record<string, unknown>, groom: Record<string, unknown> = {}, rest: Record<string, unknown> = {}): string {
   const dir = mkdtempSync(resolve(tmpdir(), 'factory-config-'));
@@ -235,5 +235,21 @@ describe('release line and refile settings', () => {
     expect(() => loadConfig(configDir({}, { backport: { label: '', branch: 'release/*' } }))).toThrow(/groom.backport/);
     expect(() => loadConfig(configDir({}, { refileRepos: ['private'] }))).toThrow(/groom.refileRepos/);
     expect(() => loadConfig(configDir({}, { refileRepos: ['https://github.com/o/private'] }))).toThrow(/groom.refileRepos/);
+  });
+});
+
+describe('identity config and operatorLogin', () => {
+  it('defaults to empty identity and normalizes operator/app forms', () => {
+    expect(loadConfig(configDir({})).identity).toEqual({});
+    const cfg = loadConfig(configDir({}, {}, { identity: { operator: '@alice', app: 'acme-factory[bot]' } }));
+    expect(cfg.identity).toEqual({ operator: 'alice', app: 'acme-factory' });
+    expect(loadConfig(configDir({}, {}, { identity: { app: 'app/acme-factory' } })).identity).toEqual({ app: 'acme-factory' });
+  });
+
+  it('prefers configured operator, falls back to human runner login, and omits bots', () => {
+    expect(operatorLogin({ identity: { operator: 'alice' } }, 'acme-factory[bot]')).toBe('alice');
+    expect(operatorLogin({ identity: {} }, 'alice')).toBe('alice');
+    expect(operatorLogin({ identity: {} }, 'acme-factory[bot]')).toBeNull();
+    expect(operatorLogin({ identity: {} }, 'app/acme-factory')).toBeNull();
   });
 });

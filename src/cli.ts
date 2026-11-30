@@ -3,9 +3,9 @@
 // for humans operating the factory.
 
 import { admissible, buildContext, buildWorker, candidateTasks, depsInputs, environmentInputs, goalInputs, implementIssues, log, openSet, reviewInputs, runEnvironmentPhase, runDepsPhase, runGoalPhase, runGroomPhase, runReviewPhase, runSecurityPhase, runSelector, runSimplifyPhase, selectorCandidates, securityInputs, simplifySkip, tick } from './controller.ts';
-import { loadConfig, loadPrinciples, loadVerification, projectRoot, repoSlug } from './config.ts';
+import { loadConfig, loadDotEnv, loadPrinciples, loadVerification, projectRoot, repoSlug } from './config.ts';
 import { isEpic, isGroomed, needsGroom, verdict } from './groom.ts';
-import { acceptsIssues, defaultBranchHead, hasLabel } from './github.ts';
+import { acceptsIssues, configureGitHub, defaultBranchHead, freshGitHubToken, hasLabel } from './github.ts';
 import type { CodingWorker, CurrentRun } from './types.ts';
 
 const USAGE = `vigil-factory — thin software-factory control plane around Cursor cloud agents or local Claude Code
@@ -50,19 +50,23 @@ Usage:
                                        target has groom.backport's label (the only steps that touch GitHub). What a
                                        deployment's CI runs.
   npm run factory -- status            Show grooming progress, capacity, in-flight jobs, pending PRs, and recent telemetry.
+  npm run factory -- token             Print a fresh GitHub App installation token (or GH_TOKEN) to stdout for shell scripts.
   npm run factory -- abort [--issue N] Abandon stuck local pipelines — all of them, or just issue N's
                                        (cancels the runs if the worker still can).
 
 Environment: FACTORY_WORKER=cursor|claude-code overrides worker.kind for one invocation.
              FACTORY_MODEL=<name> runs worker.models.<name> instead of worker.model.
              FACTORY_MAX_JOBS=<n> overrides maxConcurrentJobs.
+             FACTORY_OPERATOR=<login> overrides identity.operator in Operator: trailers.
 `;
 
 /** A deployment's own CI: its policy loads. Reaches GitHub only for the repos in
  *  `groom.refileRepos` and for `groom.backport`'s label in the target, and needs
  *  a login that can read them; with neither set it needs no token and reaches nothing. */
 async function check(): Promise<void> {
+  loadDotEnv();
   const config = loadConfig();
+  configureGitHub({ repo: repoSlug(config), appSlug: config.identity.app });
   loadPrinciples(config);
   loadVerification(config);
   // Reading the repo is as far as this can tell without filing an issue: a
@@ -309,6 +313,23 @@ async function abortRun(ctx: ReturnType<typeof buildContext>, worker: CodingWork
   log(`aborted pipeline for ${current.taskId}.`);
 }
 
+async function token(): Promise<void> {
+  loadDotEnv();
+  let repo: string | undefined;
+  let appSlug: string | undefined;
+  try {
+    const config = loadConfig();
+    repo = repoSlug(config);
+    appSlug = config.identity.app;
+  } catch {
+    // Allow minting when FACTORY_GH_APP_INSTALLATION_ID is set outside a deployment dir.
+  }
+  configureGitHub({ repo, appSlug });
+  const tok = await freshGitHubToken(repo);
+  if (!tok) throw new Error('no GitHub App credentials or GH_TOKEN configured');
+  process.stdout.write(`${tok}\n`);
+}
+
 async function main(): Promise<void> {
   const args = process.argv.slice(2);
   const command = args.find((a) => !a.startsWith('--')) ?? 'run';
@@ -385,6 +406,9 @@ async function main(): Promise<void> {
       break;
     case 'status':
       await status();
+      break;
+    case 'token':
+      await token();
       break;
     case 'abort':
       await abort({ ...(issueNumber !== undefined ? { issueNumber } : {}) });
