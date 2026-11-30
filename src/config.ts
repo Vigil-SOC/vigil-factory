@@ -59,6 +59,9 @@ export interface FactoryConfig {
      *  FACTORY_MUSE_BIN environment variable overrides it for one run, the
      *  way FACTORY_CLAUDE_BIN does for `claude`. */
     museBin?: string;
+    /** antigravity only: the `agy` executable. Default `'agy'`; the
+     *  FACTORY_AGY_BIN environment variable overrides it for one run. */
+    agyBin?: string;
     /** muse-queue only: how many minutes `awaitResult` polls for the drain
      *  marker before giving up for this tick. Default 5. A queue item is
      *  drained by a Muse agent in session, on a human cadence, so this is a
@@ -305,13 +308,19 @@ export function loadConfig(root: string = projectRoot): FactoryConfig {
   if (pauseAt !== null && !(typeof pauseAt === 'number' && pauseAt > 0 && pauseAt <= 100)) {
     throw new Error(`worker.pauseAtUsagePercent must be a percentage in (0, 100] or null, got ${JSON.stringify(pauseAt)}`);
   }
-  // The muse-code runtime's binary, overridable for one run like `claude` is:
+  // The new runtimes' binaries, each overridable for one run like `claude` is:
   // the environment variable wins over the config file, as FACTORY_CLAUDE_BIN does.
   const museBinEnv = process.env['FACTORY_MUSE_BIN']?.trim();
   if (museBinEnv) config.worker.museBin = museBinEnv;
   config.worker.museBin ??= 'muse';
+  const agyBinEnv = process.env['FACTORY_AGY_BIN']?.trim();
+  if (agyBinEnv) config.worker.agyBin = agyBinEnv;
+  config.worker.agyBin ??= 'agy';
   if (typeof config.worker.museBin !== 'string' || !config.worker.museBin.trim()) {
     throw new Error(`worker.museBin must be a non-empty string, got ${JSON.stringify(config.worker.museBin)}`);
+  }
+  if (typeof config.worker.agyBin !== 'string' || !config.worker.agyBin.trim()) {
+    throw new Error(`worker.agyBin must be a non-empty string, got ${JSON.stringify(config.worker.agyBin)}`);
   }
   // The queue's per-tick poll window: a human cadence, not a run budget.
   config.worker.queuePollMinutes ??= 5;
@@ -456,7 +465,7 @@ export function backportLabelOn(config: FactoryConfig, issueLabels: string[]): s
   return label !== undefined && issueLabels.includes(label) ? [label] : [];
 }
 
-const WORKER_KINDS: readonly WorkerKind[] = ['cursor', 'claude-code', 'muse-code', 'muse-queue'];
+const WORKER_KINDS: readonly WorkerKind[] = ['cursor', 'claude-code', 'muse-code', 'muse-queue', 'antigravity'];
 
 function workerKind(value: unknown): WorkerKind {
   if (typeof value === 'string' && (WORKER_KINDS as readonly string[]).includes(value)) return value as WorkerKind;
@@ -473,6 +482,12 @@ export function claudeBin(): string {
  *  loaded (which already applied FACTORY_MUSE_BIN). */
 export function museBin(config: FactoryConfig): string {
   return config.worker.museBin ?? 'muse';
+}
+
+/** The `agy` executable for the antigravity worker, from the config the tick
+ *  loaded (which already applied FACTORY_AGY_BIN). */
+export function agyBin(config: FactoryConfig): string {
+  return config.worker.agyBin ?? 'agy';
 }
 
 /** The token the claude-code worker's agents push and open PRs with, when the

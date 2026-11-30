@@ -30,12 +30,13 @@
 
 import { resolve } from 'node:path';
 import type { CodingWorker, CurrentRun, DepsRecord, EnvRecord, GoalRecord, GroomRecord, ReviewRecord, RunHandle, RunRecord, RunResult, SecurityRecord, SimplifyRecord, Task, TokenUsage } from './types.ts';
-import { agentCredentials, backportLabelOn, claudeBin, epicGroomModel, githubTokenForAgents, goalModel, museBin, reviewModel, loadConfig, loadDotEnv, loadPrinciples, loadVerification, projectRoot, repoSlug, requireCursorApiKey, type FactoryConfig } from './config.ts';
+import { agentCredentials, backportLabelOn, agyBin, claudeBin, epicGroomModel, githubTokenForAgents, goalModel, museBin, reviewModel, loadConfig, loadDotEnv, loadPrinciples, loadVerification, projectRoot, repoSlug, requireCursorApiKey, type FactoryConfig } from './config.ts';
 import { RunBudgetExceeded } from './types.ts';
 import { CursorWorker } from './worker.ts';
 import { ClaudeCodeWorker } from './claudeCodeWorker.ts';
 import { MuseCodeWorker } from './museCodeWorker.ts';
 import { MuseQueueWorker } from './museQueueWorker.ts';
+import { AntigravityWorker } from './antigravityWorker.ts';
 import { GitHubIssueSource } from './workSource.ts';
 import { FactoryState, ownPrs } from './state.ts';
 import { Telemetry } from './telemetry.ts';
@@ -134,6 +135,19 @@ export async function buildWorker(config: FactoryConfig): Promise<CodingWorker> 
       });
       const checked = await worker.check();
       log(`muse-queue worker: ${checked}; poll window ${config.worker.queuePollMinutes ?? 5} minutes`);
+      return worker;
+    }
+    case 'antigravity': {
+      const worker = new AntigravityWorker({
+        ...common,
+        maxRunMinutes: config.worker.localMaxRunMinutes ?? config.worker.maxRunMinutes,
+        bin: agyBin(config),
+        workRoot: resolve(projectRoot, config.telemetryDir, 'workspaces'),
+        ghToken: githubTokenForAgents(),
+        maxSessions: config.worker.localMaxSessions ?? 1,
+      });
+      const checked = await worker.check();
+      log(`antigravity worker: ${checked}; agents ${githubTokenForAgents() ? 'push with GH_TOKEN' : "push with this machine's own git/gh login"}`);
       return worker;
     }
   }

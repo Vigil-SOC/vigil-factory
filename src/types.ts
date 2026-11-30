@@ -34,7 +34,7 @@ export interface RunHandle {
 }
 
 /** Which coding runtime the factory hands its prompts to. */
-export type WorkerKind = 'cursor' | 'claude-code' | 'muse-code' | 'muse-queue';
+export type WorkerKind = 'cursor' | 'claude-code' | 'muse-code' | 'muse-queue' | 'antigravity';
 
 /**
  * The factory's own `maxRunMinutes` ran out. Distinct from a worker's terminal
@@ -80,11 +80,12 @@ export interface TokenUsage {
 }
 
 /**
- * The coding worker boundary. Four implementations: Cursor cloud agents
+ * The coding worker boundary. Five implementations: Cursor cloud agents
  * (worker.ts), local Claude Code sessions (claudeCodeWorker.ts), local Muse
- * Code sessions over the Muse Session Protocol SDK (museCodeWorker.ts), and the
+ * Code sessions over the Muse Session Protocol SDK (museCodeWorker.ts), the
  * handoff queue for the human-paced Muse agent in session (museQueueWorker.ts
- * — a queue, not an autonomous runtime). The controller sees only
+ * — a queue, not an autonomous runtime), and local Antigravity sessions
+ * (antigravityWorker.ts). The controller sees only
  * this.
  */
 export interface CodingWorker {

@@ -247,16 +247,17 @@ describe('worker kinds', () => {
     }
   };
 
-  it('accepts all four runtimes, and refuses anything else', () => {
-    for (const kind of ['cursor', 'claude-code', 'muse-code', 'muse-queue'] as const) {
+  it('accepts all five runtimes, and refuses anything else', () => {
+    for (const kind of ['cursor', 'claude-code', 'muse-code', 'muse-queue', 'antigravity'] as const) {
       expect(loadConfig(configDir({ kind })).worker.kind).toBe(kind);
     }
-    expect(() => loadConfig(configDir({ kind: 'codex' }))).toThrow(/worker\.kind must be one of cursor, claude-code, muse-code, muse-queue/);
+    expect(() => loadConfig(configDir({ kind: 'codex' }))).toThrow(/worker\.kind must be one of cursor, claude-code, muse-code, muse-queue, antigravity/);
   });
 
   it('FACTORY_WORKER overrides the kind for one run, and an empty one leaves it as configured', () => {
     withWorkerEnv('muse-code', () => expect(loadConfig(configDir({})).worker.kind).toBe('muse-code'));
     withWorkerEnv('', () => expect(loadConfig(configDir({ kind: 'muse-queue' })).worker.kind).toBe('muse-queue'));
+    withWorkerEnv('', () => expect(loadConfig(configDir({ kind: 'antigravity' })).worker.kind).toBe('antigravity'));
     withWorkerEnv('codex', () => expect(() => loadConfig(configDir({}))).toThrow(/worker\.kind must be one of/));
   });
 });
@@ -280,6 +281,18 @@ describe('new worker settings', () => {
       expect(loadConfig(configDir({ museBin: '/opt/muse' })).worker.museBin).toBe('/opt/muse');
     });
     expect(() => loadConfig(configDir({ museBin: '' }))).toThrow(/worker\.museBin/);
+  });
+
+  it('agyBin defaults to the bare binary name, and the env override wins over the config file', () => {
+    expect(loadConfig(configDir({})).worker.agyBin).toBe('agy');
+    expect(loadConfig(configDir({ agyBin: '/opt/agy' })).worker.agyBin).toBe('/opt/agy');
+    withBinEnv('FACTORY_AGY_BIN', '/usr/local/bin/agy', () => {
+      expect(loadConfig(configDir({ agyBin: '/opt/agy' })).worker.agyBin).toBe('/usr/local/bin/agy');
+    });
+    withBinEnv('FACTORY_AGY_BIN', '', () => {
+      expect(loadConfig(configDir({ agyBin: '/opt/agy' })).worker.agyBin).toBe('/opt/agy');
+    });
+    expect(() => loadConfig(configDir({ agyBin: '' }))).toThrow(/worker\.agyBin/);
   });
 
   it('queuePollMinutes defaults to 5 and refuses what is not a positive number', () => {

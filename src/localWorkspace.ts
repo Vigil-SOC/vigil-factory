@@ -1,6 +1,6 @@
-// Shared workspace setup for the local process workers (muse-code): the
-// claude-code worker's prepareWorkspace, minus its subscription machinery and
-// its containers. A session clones the target repo
+// Shared workspace setup for the local process workers (muse-code,
+// antigravity): the claude-code worker's prepareWorkspace, minus its
+// subscription machinery and its containers. A session clones the target repo
 // at the tick's pinned commit into a work dir of its own, puts the agent on a
 // `factory/…` branch when the run is expected to open a PR, and leaves the
 // agent to push and open the PR with `gh` — the prompt says to, and the

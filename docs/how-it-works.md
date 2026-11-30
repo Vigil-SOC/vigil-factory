@@ -1104,11 +1104,34 @@ to. Everything else — prompts, phases, labels, telemetry — is the same eithe
   tokens) and `runsEndWithProcess` is unset (the queued item outlives the tick). Review
   and handback runs cannot be queued: they work on a PR, not an issue, and a queue item is
   filed per issue.
+- **`antigravity`**: Antigravity (`agy`) sessions on the machine running the tick, the
+  same workspace model as `claude-code` (clone at the pinned commit, `factory/…` branch,
+  agent pushes and opens the PR with `gh`). Invoked as Paperclip's shipped agy-local
+  adapter invokes it: `agy --output-format stream-json --input-format stream-json
+  --add-dir <cwd>`, prompt on stdin as one JSONL line
+  (`{"event":"user","message":{"content": prompt}}`), resume with `--conversation <id>`;
+  the `result` event carries `status` (success is literally `"SUCCESS"`), `response`,
+  `usage`, `num_turns`, `duration_seconds`, `denied_actions`. Auth for the runner is an
+  API key (`GEMINI_API_KEY || AGY_API_KEY || ANTIGRAVITY_API_KEY`); the OAuth token file
+  under `~/.gemini/` is a browser-login artifact and is not relied on. Two deployment gaps,
+  stated not solved: (1) there is no documented install path for `agy` on a headless runner
+  and no in-repo proof that API-key auth works without a prior interactive login — the
+  verification is, on a clean machine with no prior login,
+  `GEMINI_API_KEY=<key> agy --print hello --output-format stream-json`; until that has been
+  run, headless auth is unverified and the worker does not claim otherwise; (2) agy never
+  returns a branch or a PR URL itself, so the worker passes `--json-schema` requiring the
+  agent's final response to include `branch` and `prUrl` and reads them back out of it — if
+  the agent's final response has no PR URL, the controller finds the PR by branch, and if
+  there is none the run counts as a refuted groom. A run that pushes code and runs out of
+  budget gets one last 15-minute turn, as the other local workers do. `FACTORY_AGY_BIN`
+  points at the executable when `agy` is not on PATH.
 
 `worker.model` is written once, in Cursor's shape, and translated for Claude Code:
 `params.context: "1m"` becomes the `[1m]` suffix and `params.effort` becomes `--effort`;
 `thinking` is dropped (Claude Code has no flag for it). For `muse-code` the model id is
-selected on the session and `params.effort` becomes the session's reasoning effort. Cost in the telemetry for `claude-code` runs
+selected on the session and `params.effort` becomes the session's reasoning effort; for
+`antigravity` it becomes `--model` and `--effort`, omitted when the id already carries a
+`-low` / `-medium` / `-high` suffix, which agy rejects alongside `--effort`. Cost in the telemetry for `claude-code` runs
 is Claude Code's estimate of what the run would have cost on the API, not a bill.
 
 **Falling back.** `FACTORY_WORKER=claude-code npm run factory -- run` overrides
