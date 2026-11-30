@@ -1071,9 +1071,44 @@ to. Everything else — prompts, phases, labels, telemetry — is the same eithe
   that died has its containers removed by the next one. Images are tagged by content and
   built once (`telemetry/machine/image-build.log`). In `src/container.ts`.
 
+- **`muse-code`** (default): Muse Code sessions on the machine running the tick,
+  driven over the Muse Session Protocol with `@muse-code/sdk` (pinned 1.4.25).
+  The same workspace model as `claude-code`: the worker clones the target repo at
+  the tick's pinned commit into `telemetry/workspaces/<session>`, puts the agent on a
+  `factory/…` branch, and runs a session there with approval mode `allowAll` — the
+  counterpart of `claude-code`'s `--dangerously-skip-permissions`. The agent pushes and
+  opens the PR with `gh`; a CI fix round runs a follow-up turn on the same session, and a
+  later tick's handback is a fresh session on the PR's own branch (never a fork's). A run
+  gets `worker.localMaxRunMinutes` and at most `worker.localMaxSessions` sessions run at
+  once, as `claude-code` does; a run that pushes code and runs out of budget gets one last
+  15-minute turn to publish what it has. Auth is `META_API_KEY` for the runner.
+  `FACTORY_MUSE_BIN` points at the executable when `muse` is not on PATH. The SDK path is
+  used deliberately: the CLI headless form (`muse exec …`) is documented only in search
+  excerpts, and this environment cannot reach dev.meta.ai to verify its flags against the
+  shipped binary, so nothing is built on it and no claim about its flags is made.
+- **`muse-queue`**: not a runtime — a handoff queue for the personal Muse agent, the
+  assistant talked to in session, which has no programmatic invocation path (no CLI, API,
+  webhook, or dispatch; unofficial reverse-engineered clients are not used). The worker
+  writes the work as `queue/<issue>-<slug>.md` under the deployment root — issue link,
+  phase, the full prompt, verification spec, target branch — commits and pushes it, and
+  polls for the drain marker for `worker.queuePollMinutes` (default 5): either
+  `queue/done/<id>.md` committed by the draining agent (PR URL + test evidence) or a
+  comment on the linked issue containing the PR URL. The drain-side contract: a Muse agent
+  in session lists `queue/*.md` with `status: open`, claims one (commit `status: claimed`),
+  does the work, opens the PR on the target repo, writes the `done/` marker, pushes.
+  Latency equals the drain cadence. Queueing is idempotent per issue: an open item is
+  returned, never duplicated. If the poll window expires with no marker, `awaitResult`
+  throws a plain error — not `RunBudgetExceeded` — saying the item is queued for the
+  human-paced Muse agent and was not drained within this tick, so the groom stands and the
+  issue is queued again on a later tick. `usage()` is undefined (a queue cannot report
+  tokens) and `runsEndWithProcess` is unset (the queued item outlives the tick). Review
+  and handback runs cannot be queued: they work on a PR, not an issue, and a queue item is
+  filed per issue.
+
 `worker.model` is written once, in Cursor's shape, and translated for Claude Code:
 `params.context: "1m"` becomes the `[1m]` suffix and `params.effort` becomes `--effort`;
-`thinking` is dropped (Claude Code has no flag for it). Cost in the telemetry for `claude-code` runs
+`thinking` is dropped (Claude Code has no flag for it). For `muse-code` the model id is
+selected on the session and `params.effort` becomes the session's reasoning effort. Cost in the telemetry for `claude-code` runs
 is Claude Code's estimate of what the run would have cost on the API, not a bill.
 
 **Falling back.** `FACTORY_WORKER=claude-code npm run factory -- run` overrides

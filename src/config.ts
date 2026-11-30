@@ -55,6 +55,16 @@ export interface FactoryConfig {
      *  built from the target repo's `.cursor/environment.json`, instead of
      *  sharing this machine. Off, those phases do not run on this worker. */
     containers?: boolean;
+    /** muse-code only: the `muse` executable. Default `'muse'`; the
+     *  FACTORY_MUSE_BIN environment variable overrides it for one run, the
+     *  way FACTORY_CLAUDE_BIN does for `claude`. */
+    museBin?: string;
+    /** muse-queue only: how many minutes `awaitResult` polls for the drain
+     *  marker before giving up for this tick. Default 5. A queue item is
+     *  drained by a Muse agent in session, on a human cadence, so this is a
+     *  per-tick window, not a run budget: expiry throws a plain error, never
+     *  RunBudgetExceeded, and the groom stays intact for a later tick. */
+    queuePollMinutes?: number;
     /** Credentials every agent is handed, by environment variable name. Only
      *  the ones actually set where the tick runs are forwarded (see
      *  agentCredentials); the rest are logged and left out. */
@@ -295,6 +305,19 @@ export function loadConfig(root: string = projectRoot): FactoryConfig {
   if (pauseAt !== null && !(typeof pauseAt === 'number' && pauseAt > 0 && pauseAt <= 100)) {
     throw new Error(`worker.pauseAtUsagePercent must be a percentage in (0, 100] or null, got ${JSON.stringify(pauseAt)}`);
   }
+  // The muse-code runtime's binary, overridable for one run like `claude` is:
+  // the environment variable wins over the config file, as FACTORY_CLAUDE_BIN does.
+  const museBinEnv = process.env['FACTORY_MUSE_BIN']?.trim();
+  if (museBinEnv) config.worker.museBin = museBinEnv;
+  config.worker.museBin ??= 'muse';
+  if (typeof config.worker.museBin !== 'string' || !config.worker.museBin.trim()) {
+    throw new Error(`worker.museBin must be a non-empty string, got ${JSON.stringify(config.worker.museBin)}`);
+  }
+  // The queue's per-tick poll window: a human cadence, not a run budget.
+  config.worker.queuePollMinutes ??= 5;
+  if (typeof config.worker.queuePollMinutes !== 'number' || !(config.worker.queuePollMinutes > 0)) {
+    throw new Error(`worker.queuePollMinutes must be a positive number of minutes, got ${JSON.stringify(config.worker.queuePollMinutes)}`);
+  }
   for (const cred of config.worker.agentEnv) {
     // Cursor rejects env var names in its own namespace; the rest is shell.
     if (typeof cred?.name !== 'string' || !/^[A-Za-z_][A-Za-z0-9_]*$/.test(cred.name) || cred.name.startsWith('CURSOR_')) {
@@ -433,7 +456,7 @@ export function backportLabelOn(config: FactoryConfig, issueLabels: string[]): s
   return label !== undefined && issueLabels.includes(label) ? [label] : [];
 }
 
-const WORKER_KINDS: readonly WorkerKind[] = ['cursor', 'claude-code'];
+const WORKER_KINDS: readonly WorkerKind[] = ['cursor', 'claude-code', 'muse-code', 'muse-queue'];
 
 function workerKind(value: unknown): WorkerKind {
   if (typeof value === 'string' && (WORKER_KINDS as readonly string[]).includes(value)) return value as WorkerKind;
@@ -444,6 +467,12 @@ function workerKind(value: unknown): WorkerKind {
  *  launchd and CI rarely have ~/.local/bin on PATH. */
 export function claudeBin(): string {
   return process.env['FACTORY_CLAUDE_BIN'] ?? 'claude';
+}
+
+/** The `muse` executable for the muse-code worker, from the config the tick
+ *  loaded (which already applied FACTORY_MUSE_BIN). */
+export function museBin(config: FactoryConfig): string {
+  return config.worker.museBin ?? 'muse';
 }
 
 /** The token the claude-code worker's agents push and open PRs with, when the
