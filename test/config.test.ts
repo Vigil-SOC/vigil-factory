@@ -237,3 +237,68 @@ describe('release line and refile settings', () => {
     expect(() => loadConfig(configDir({}, { refileRepos: ['https://github.com/o/private'] }))).toThrow(/groom.refileRepos/);
   });
 });
+
+describe('worker kinds', () => {
+  const withWorkerEnv = (value: string | undefined, fn: () => void) => {
+    const prev = process.env['FACTORY_WORKER'];
+    if (value === undefined) delete process.env['FACTORY_WORKER']; else process.env['FACTORY_WORKER'] = value;
+    try { fn(); } finally {
+      if (prev === undefined) delete process.env['FACTORY_WORKER']; else process.env['FACTORY_WORKER'] = prev;
+    }
+  };
+
+  it('accepts all five runtimes, and refuses anything else', () => {
+    for (const kind of ['cursor', 'claude-code', 'muse-code', 'muse-queue', 'antigravity'] as const) {
+      expect(loadConfig(configDir({ kind })).worker.kind).toBe(kind);
+    }
+    expect(() => loadConfig(configDir({ kind: 'codex' }))).toThrow(/worker\.kind must be one of cursor, claude-code, muse-code, muse-queue, antigravity/);
+  });
+
+  it('FACTORY_WORKER overrides the kind for one run, and an empty one leaves it as configured', () => {
+    withWorkerEnv('muse-code', () => expect(loadConfig(configDir({})).worker.kind).toBe('muse-code'));
+    withWorkerEnv('', () => expect(loadConfig(configDir({ kind: 'muse-queue' })).worker.kind).toBe('muse-queue'));
+    withWorkerEnv('', () => expect(loadConfig(configDir({ kind: 'antigravity' })).worker.kind).toBe('antigravity'));
+    withWorkerEnv('codex', () => expect(() => loadConfig(configDir({}))).toThrow(/worker\.kind must be one of/));
+  });
+});
+
+describe('new worker settings', () => {
+  const withBinEnv = (key: string, value: string | undefined, fn: () => void) => {
+    const prev = process.env[key];
+    if (value === undefined) delete process.env[key]; else process.env[key] = value;
+    try { fn(); } finally {
+      if (prev === undefined) delete process.env[key]; else process.env[key] = prev;
+    }
+  };
+
+  it('museBin defaults to the bare binary name, and the env override wins over the config file', () => {
+    expect(loadConfig(configDir({})).worker.museBin).toBe('muse');
+    expect(loadConfig(configDir({ museBin: '/opt/muse' })).worker.museBin).toBe('/opt/muse');
+    withBinEnv('FACTORY_MUSE_BIN', '/usr/local/bin/muse', () => {
+      expect(loadConfig(configDir({ museBin: '/opt/muse' })).worker.museBin).toBe('/usr/local/bin/muse');
+    });
+    withBinEnv('FACTORY_MUSE_BIN', '', () => {
+      expect(loadConfig(configDir({ museBin: '/opt/muse' })).worker.museBin).toBe('/opt/muse');
+    });
+    expect(() => loadConfig(configDir({ museBin: '' }))).toThrow(/worker\.museBin/);
+  });
+
+  it('agyBin defaults to the bare binary name, and the env override wins over the config file', () => {
+    expect(loadConfig(configDir({})).worker.agyBin).toBe('agy');
+    expect(loadConfig(configDir({ agyBin: '/opt/agy' })).worker.agyBin).toBe('/opt/agy');
+    withBinEnv('FACTORY_AGY_BIN', '/usr/local/bin/agy', () => {
+      expect(loadConfig(configDir({ agyBin: '/opt/agy' })).worker.agyBin).toBe('/usr/local/bin/agy');
+    });
+    withBinEnv('FACTORY_AGY_BIN', '', () => {
+      expect(loadConfig(configDir({ agyBin: '/opt/agy' })).worker.agyBin).toBe('/opt/agy');
+    });
+    expect(() => loadConfig(configDir({ agyBin: '' }))).toThrow(/worker\.agyBin/);
+  });
+
+  it('queuePollMinutes defaults to 5 and refuses what is not a positive number', () => {
+    expect(loadConfig(configDir({})).worker.queuePollMinutes).toBe(5);
+    expect(loadConfig(configDir({ queuePollMinutes: 30 })).worker.queuePollMinutes).toBe(30);
+    expect(() => loadConfig(configDir({ queuePollMinutes: 0 }))).toThrow(/queuePollMinutes/);
+    expect(() => loadConfig(configDir({ queuePollMinutes: -1 }))).toThrow(/queuePollMinutes/);
+  });
+});
