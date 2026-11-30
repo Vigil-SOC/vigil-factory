@@ -135,6 +135,9 @@ export interface StartOptions {
    *  `groom.epicModel` names, since settling a direction is the one judgment
    *  every child inherits. */
   model?: ModelSpec;
+  /** Git trailer lines (e.g. `Requested-by: ...`, `Epic: #N`, `Operator: ...`)
+   *  stamped onto commits created in the session when the worker controls git. */
+  commitTrailers?: string[];
 }
 
 /**

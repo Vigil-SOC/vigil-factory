@@ -84,9 +84,25 @@ checkout too, so two targets whose stacks bind the same ports will collide.
 
 ## GitHub credentials
 
-The VM needs `GH_TOKEN` in `~/vigil-factory/.env`: `gh`, `update.sh`'s fetch, and the
-agents' clones, pushes and PRs all use it. It is the VM's own: a fine-grained PAT (or
-GitHub App token) scoped to `Vigil-SOC/vigil` and `Vigil-SOC/vigil-factory` with
+The VM authenticates to GitHub either as a dedicated **GitHub App** (preferred for public
+repos) or with a fine-grained `GH_TOKEN` in `~/vigil-factory/.env`.
+
+**GitHub App (recommended):** set `FACTORY_GH_APP_ID`, `FACTORY_GH_APP_PRIVATE_KEY_PATH`
+(pointing to the `.pem` file on the VM, mode 600), and `FACTORY_OPERATOR=<your-login>`
+in `~/vigil-factory/.env` (plus `FACTORY_GH_APP_INSTALLATION_ID` if you want to skip
+auto-discovery). `tick.sh` and `babysit.sh` mint short-lived 1-hour installation tokens
+via `factory token`, and the factory refreshes them automatically during long ticks
+without exposing the private key to coding agents or containers. Install the App on the
+target repo (and the factory repo if private) with:
+
+- Repository permissions: **Contents** (read & write), **Issues** (read & write),
+  **Pull requests** (read & write), **Checks** (read-only), and (if using the security
+  phase) **Dependabot alerts**, **Code scanning alerts** (read & write), and
+  **Repository security advisories** (read & write).
+- Organization permissions: **Members** (read-only), so other org members' factory
+  comments are trusted.
+
+**Fine-grained PAT (`GH_TOKEN`):** scoped to `Vigil-SOC/vigil` and `Vigil-SOC/vigil-factory` with
 contents, pull requests, issues and checks read/write, the organization permission
 Members: read (without it the tick stops: other people's runners' comments would read as
 human replies, and their epic grooms and this host's would void each other's), plus whatever the factory's
@@ -94,15 +110,16 @@ phases need on the target repo (Dependabot and code scanning alerts, security
 advisories). Do **not** use anyone's personal `gh auth token`: everyone with OS Login
 on this VM can read it (docs/threat-model.md already names the broad PAT as a risk).
 
-It is added on the VM by hand, never through git or `push-env.sh`:
+Credentials are added on the VM by hand, never through git or `push-env.sh` (`push-env.sh`
+preserves both `GH_TOKEN` and `FACTORY_GH_APP_*` already on the VM):
 
 ```bash
 gcloud compute ssh factory-host-1 --zone us-west1-a --project prod-loglm --tunnel-through-iap
 read -rs t && printf 'GH_TOKEN=%s\n' "$t" >> ~/vigil-factory/.env && unset t
 ```
 
-Without it, `setup.sh` installs everything but stops before the checkout with
-"waiting for GH_TOKEN", and `tick.sh` stops at once with "GH_TOKEN is unset". Nothing
+Without either `GH_TOKEN` or `FACTORY_GH_APP_ID`, `setup.sh` installs everything but stops
+before the checkout with "waiting for GH_TOKEN", and `tick.sh` stops at once. Nothing
 falls back to another login.
 
 ## Getting on it

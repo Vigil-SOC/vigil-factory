@@ -45,7 +45,7 @@ const KILL_GRACE_MS = 5_000;
 
 export interface MachinePaths {
   root: string;
-  /** Prepended to every agent's PATH: `factory-slot` and the docker shim. */
+  /** Prepended to every agent's PATH: `factory-slot` and the docker/gh shims. */
   bin: string;
   /** Exists while someone holds the live slot; `holder.json` says who. */
   slot: string;
@@ -53,6 +53,8 @@ export interface MachinePaths {
   waits: string;
   /** One file per session with a run in flight, naming the tick that runs it. */
   sessions: string;
+  /** Refreshed GitHub App installation token (0600), read by the gh shim and git credential helper. */
+  tokenFile: string;
 }
 
 export function machinePaths(root: string): MachinePaths {
@@ -62,6 +64,7 @@ export function machinePaths(root: string): MachinePaths {
     slot: resolve(root, 'slot'),
     waits: resolve(root, 'waits'),
     sessions: resolve(root, 'sessions'),
+    tokenFile: resolve(root, 'gh-token'),
   };
 }
 
@@ -93,10 +96,11 @@ export function sessionEnv(paths: MachinePaths, session: SessionRef, path: strin
 const sq = (s: string) => `'${s.replace(/'/g, `'\\''`)}'`;
 
 /**
- * Writes `factory-slot`, and a `docker` that labels what a session creates and
- * otherwise is the real one. No shim when this machine has no docker.
+ * Writes `factory-slot`, a `docker` shim that labels what a session creates,
+ * and (when GitHub App auth is active) a `gh` shim that reads the refreshed
+ * installation token from `paths.tokenFile`.
  */
-export function installBin(paths: MachinePaths, docker: string | null): void {
+export function installBin(paths: MachinePaths, docker: string | null, opts: { gh?: string | null } = {}): void {
   for (const dir of [paths.bin, paths.waits, paths.sessions]) mkdirSync(dir, { recursive: true });
   // The engine's own files, wherever it is installed; tsx is found the way Node
   // finds it from here, since an installed engine's dependencies sit beside it
@@ -111,12 +115,11 @@ export function installBin(paths: MachinePaths, docker: string | null): void {
   write('factory-slot', `#!/bin/sh
 exec ${sq(process.execPath)} ${sq(tsx)} ${sq(resolve(factoryRoot, 'src', 'slotCli.ts'))} "$@"
 `);
-  const shim = resolve(paths.bin, 'docker');
+  const dockerShim = resolve(paths.bin, 'docker');
   if (!docker) {
-    rmSync(shim, { force: true });
-    return;
-  }
-  write('docker', `#!/bin/sh
+    rmSync(dockerShim, { force: true });
+  } else {
+    write('docker', `#!/bin/sh
 # The factory's docker: labels what a session creates so the worker can remove
 # it when the run ends. Everything else goes to the real one untouched.
 real=${sq(docker)}
@@ -131,18 +134,47 @@ case "$1" in
 esac
 exec "$real" "$@"
 `);
+  }
+  const ghShim = resolve(paths.bin, 'gh');
+  if (!opts.gh) {
+    rmSync(ghShim, { force: true });
+  } else {
+    write('gh', `#!/bin/sh
+# The factory's gh: reads the refreshed GitHub App installation token so a
+# turn longer than one hour does not hit 401 when opening a PR.
+real=${sq(opts.gh)}
+token_file=${sq(paths.tokenFile)}
+if [ -r "$token_file" ]; then
+  tok=$(cat "$token_file" 2>/dev/null)
+  if [ -n "$tok" ]; then
+    export GH_TOKEN="$tok"
+    export GITHUB_TOKEN="$tok"
+  fi
+fi
+exec "$real" "$@"
+`);
+  }
+}
+
+function findRealBin(paths: MachinePaths, name: string): string | null {
+  const dirs = [...(process.env['PATH'] ?? '').split(':'), '/usr/local/bin', '/opt/homebrew/bin', '/usr/bin'];
+  for (const dir of dirs) {
+    if (!dir || resolve(dir) === paths.bin) continue;
+    const candidate = resolve(dir, name);
+    if (existsSync(candidate)) return candidate;
+  }
+  return null;
 }
 
 /** The real docker, or null where there is none. Never the shim, which
  *  would exec itself. launchd's PATH is near-empty, so the usual places too. */
 export function findDocker(paths: MachinePaths): string | null {
-  const dirs = [...(process.env['PATH'] ?? '').split(':'), '/usr/local/bin', '/opt/homebrew/bin', '/usr/bin'];
-  for (const dir of dirs) {
-    if (!dir || resolve(dir) === paths.bin) continue;
-    const candidate = resolve(dir, 'docker');
-    if (existsSync(candidate)) return candidate;
-  }
-  return null;
+  return findRealBin(paths, 'docker');
+}
+
+/** The real gh CLI, or null where there is none. Never the shim. */
+export function findGh(paths: MachinePaths): string | null {
+  return findRealBin(paths, 'gh');
 }
 
 export function pidAlive(pid: number): boolean {

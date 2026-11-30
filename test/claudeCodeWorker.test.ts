@@ -1,5 +1,9 @@
+import { execFileSync } from 'node:child_process';
+import { chmodSync, mkdtempSync, rmSync, writeFileSync } from 'node:fs';
+import { tmpdir } from 'node:os';
+import { resolve } from 'node:path';
 import { afterEach, describe, expect, it, vi } from 'vitest';
-import { branchNameFor, Gate, headroomWait, hitUsageLimit, lostLogin, machineNote, modelArgs, parseResultJson, parseUsage, prUrlIn, retrying, sumUsage, usageFrom } from '../src/claudeCodeWorker.ts';
+import { branchNameFor, commitTrailerHookScript, Gate, headroomWait, hitUsageLimit, lostLogin, machineNote, modelArgs, parseResultJson, parseUsage, prUrlIn, retrying, sumUsage, usageFrom } from '../src/claudeCodeWorker.ts';
 
 describe('modelArgs', () => {
   it('passes nothing when the config leaves the model to the runtime', () => {
@@ -250,5 +254,46 @@ describe('Gate', () => {
     expect(gate.tryEnter()).toBe(true);
     expect(gate.tryEnter()).toBe(true);
     expect(gate.tryEnter()).toBe(false);
+  });
+});
+
+describe('commitTrailerHookScript', () => {
+  it('stamps attribution trailers on commits via git prepare-commit-msg without duplicating existing ones', () => {
+    const repo = mkdtempSync(resolve(tmpdir(), 'factory-hook-'));
+    try {
+      const git = (...args: string[]) => execFileSync('git', args, { cwd: repo, encoding: 'utf8' }).trim();
+      git('init', '-q');
+      git('config', 'user.name', 'acme-factory[bot]');
+      git('config', 'user.email', '777+acme-factory[bot]@users.noreply.github.com');
+
+      const hookFile = resolve(repo, '.git', 'hooks', 'prepare-commit-msg');
+      writeFileSync(hookFile, commitTrailerHookScript([
+        'Requested-by: Jane Doe <42+janedoe@users.noreply.github.com>',
+        'Epic: #5421',
+        'Operator: alice',
+        'Factory-run: sess-123',
+      ]), { mode: 0o755 });
+      chmodSync(hookFile, 0o755);
+
+      writeFileSync(resolve(repo, 'a.txt'), 'one\n');
+      git('add', 'a.txt');
+      git('commit', '-q', '-m', 'Add feature');
+      const first = git('log', '-1', '--format=%B');
+      expect(first).toContain('Requested-by: Jane Doe <42+janedoe@users.noreply.github.com>');
+      expect(first).toContain('Epic: #5421');
+      expect(first).toContain('Operator: alice');
+      expect(first).toContain('Factory-run: sess-123');
+
+      // Existing Requested-by trailer is not duplicated.
+      writeFileSync(resolve(repo, 'b.txt'), 'two\n');
+      git('add', 'b.txt');
+      git('commit', '-q', '-m', 'Follow-up\n\nRequested-by: Jane Doe <42+janedoe@users.noreply.github.com>\nCloses: #5422');
+      const second = git('log', '-1', '--format=%B');
+      expect(second.match(/^Requested-by:/gm)).toHaveLength(1);
+      expect(second).toContain('Closes: #5422');
+      expect(second).toContain('Factory-run: sess-123');
+    } finally {
+      rmSync(repo, { recursive: true, force: true });
+    }
   });
 });

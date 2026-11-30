@@ -1,8 +1,9 @@
 import type { Task, WorkSource } from './types.ts';
 import type { FactoryConfig } from './config.ts';
 import { repoSlug } from './config.ts';
+import { childIssueBody, resolveRequester } from './attribution.ts';
 import {
-  addIssueLabels, closeIssue, commentOnIssue, createIssue, editIssueBody, ensureLabel, findFiledCopy, labelHistory, listOpenIssues, referenceState, removeIssueLabels,
+  addIssueLabels, closeIssue, commentOnIssue, createIssue, editIssueBody, ensureLabel, fetchIssueAuthor, findFiledCopy, labelHistory, listOpenIssues, referenceState, removeIssueLabels, trustedAuthors,
 } from './github.ts';
 import {
   childDroppedComment, childrenFiledComment, epicRecognizedComment, failedAttemptComment, groomComment, hasLegacyBlock, isEpic, refiledBody, refiledOpening, stripLegacyBlock,
@@ -181,7 +182,16 @@ export class GitHubIssueSource implements WorkSource {
     // A search that fails is a refile that fails, not a licence to file again.
     const earlier = await findFiledCopy(this.repo, repo, refiledOpening(task));
     if (earlier) return earlier;
-    const { url } = await createIssue(repo, task.title, refiledBody(task), []);
+    const trusted = await trustedAuthors(this.repo).catch(() => undefined);
+    let res = resolveRequester(task, { trusted });
+    if (res.needsEpicLookup) {
+      const parent = await fetchIssueAuthor(this.repo, res.needsEpicLookup);
+      if (parent) {
+        const open = new Map([[res.needsEpicLookup, { body: parent.body, author: parent.author ?? undefined }]]);
+        res = resolveRequester(task, { open, trusted });
+      }
+    }
+    const { url } = await createIssue(repo, task.title, refiledBody(task, res.login), []);
     return url;
   }
 
@@ -193,10 +203,12 @@ export class GitHubIssueSource implements WorkSource {
   async fileChildren(epic: Task, children: ChildDraft[]): Promise<{ number: number; url: string }[]> {
     const factoryOwned = new Set(Object.values(this.config.labels));
     const labels = epic.labels.filter((l) => !factoryOwned.has(l));
+    const trusted = await trustedAuthors(this.repo).catch(() => undefined);
+    const requester = resolveRequester(epic, { trusted }).login;
     const filed: { number: number; url: string }[] = [];
     try {
       for (const child of children) {
-        filed.push(await createIssue(this.repo, child.title, `Part of #${epic.issueNumber}\n\n${child.body}`, labels));
+        filed.push(await createIssue(this.repo, child.title, childIssueBody(epic.issueNumber, child.body, requester), labels));
       }
     } finally {
       if (filed.length > 0) {

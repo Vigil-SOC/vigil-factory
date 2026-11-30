@@ -14,7 +14,7 @@ vi.mock('node:child_process', () => ({
   },
 }));
 
-const { matchingBranch, mergePr, newestMatch } = await import('../src/github.ts');
+const { configureGitHub, ghCommitIdentity, ghLogin, linkedIssueNumber, matchingBranch, mergePr, newestMatch, trustedAuthors } = await import('../src/github.ts');
 
 const REFUSED = 'X Pull request o/r#7 is not mergeable: the base branch policy prohibits the merge.';
 const verbs = () => calls.map((a) => a.slice(0, 2).join(' '));
@@ -136,5 +136,65 @@ describe('the release line a backport goes to', () => {
     expect(calls[0]).toEqual(expect.arrayContaining(['api', 'repos/o/r/git/matching-refs/heads/release/']));
     answer = () => 'main\n';
     expect(await matchingBranch('o/r', 'release/*')).toBeNull();
+  });
+});
+
+describe('linkedIssueNumber with attribution trailers', () => {
+  it('parses Closes: #N (with colon), Closes #N, and Part of #N, and ignores Epic: #N', () => {
+    expect(linkedIssueNumber('Summary.\n\nRequested-by: @evan\nEpic: #5421\nCloses: #5422\nOperator: alice')).toBe(5422);
+    expect(linkedIssueNumber('Closes #42')).toBe(42);
+    expect(linkedIssueNumber('Part of #5422\n\nEpic: #5421\nOperator: alice')).toBe(5422);
+    expect(linkedIssueNumber('See #99 for context.\n\nEpic: #5421')).toBe(99);
+    expect(linkedIssueNumber('Summary.\n\nEpic: #5421\nOperator: alice')).toBeNull();
+  });
+});
+
+describe('GitHub App identity and trustedAuthors', () => {
+  beforeEach(() => {
+    calls.length = 0;
+    configureGitHub({ repo: 'acme/app', appSlug: undefined, appAuth: null });
+  });
+
+  it('uses GitHubAppAuth bot identity for ghLogin and ghCommitIdentity', async () => {
+    const fakeAuth = {
+      botIdentity: vi.fn(async () => ({ login: 'acme-factory[bot]', id: 777 })),
+      token: vi.fn(async () => 'ghs_test'),
+    };
+    configureGitHub({ repo: 'acme/app', appAuth: fakeAuth as never });
+    expect(await ghLogin()).toBe('acme-factory[bot]');
+    expect(await ghCommitIdentity()).toEqual({
+      name: 'acme-factory[bot]',
+      email: '777+acme-factory[bot]@users.noreply.github.com',
+    });
+  });
+
+  it('falls back to configured appSlug when GET /user returns 403 for an external App token', async () => {
+    configureGitHub({ repo: 'acme/app', appSlug: 'acme-factory', appAuth: null });
+    answer = (args) => {
+      if (args[1] === 'user') return new Error('HTTP 403: Resource not accessible by integration');
+      if (args[1] === 'users/acme-factory%5Bbot%5D') return JSON.stringify({ login: 'acme-factory[bot]', id: 555 });
+      return '';
+    };
+    expect(await ghLogin()).toBe('acme-factory[bot]');
+    expect(await ghCommitIdentity()).toEqual({
+      name: 'acme-factory[bot]',
+      email: '555+acme-factory[bot]@users.noreply.github.com',
+    });
+  });
+
+  it('trusts bot aliases without requiring the bot to appear in org members', async () => {
+    const fakeAuth = {
+      botIdentity: vi.fn(async () => ({ login: 'acme-factory[bot]', id: 777 })),
+      token: vi.fn(async () => 'ghs_test'),
+    };
+    configureGitHub({ repo: 'acme/app', appAuth: fakeAuth as never });
+    answer = (args) => {
+      if (args.includes('orgs/acme/members')) return 'alice\nbob\n';
+      return '';
+    };
+    const who = await trustedAuthors('acme/app');
+    expect(who.has('acme-factory[bot]')).toBe(true);
+    expect(who.has('app/acme-factory')).toBe(true);
+    expect(who.has('alice')).toBe(true);
   });
 });

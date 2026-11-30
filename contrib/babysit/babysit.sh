@@ -40,6 +40,13 @@ live_tick() {
 # kept in .env as CLAUDE_CODE_OAUTH_TOKEN, where the tick reads it too.
 token="$(grep -E '^[[:space:]]*CLAUDE_CODE_OAUTH_TOKEN[[:space:]]*=' "$ROOT/.env" 2>/dev/null | tail -1 | cut -d= -f2- | tr -d "\"' ")"
 [[ -n "$token" ]] && export CLAUDE_CODE_OAUTH_TOKEN="$token"
+# If GitHub App auth is configured in .env, mint a short-lived GH_TOKEN for gh
+# merges without exposing the App private key to the babysitter session.
+if grep -qE '^[[:space:]]*FACTORY_GH_APP_ID[[:space:]]*=[[:space:]]*[^[:space:]]' "$ROOT/.env" 2>/dev/null; then
+  if app_tok="$(node "$ENGINE/bin/factory.mjs" token 2>/dev/null)"; then
+    export GH_TOKEN="$app_tok"
+  fi
+fi
 
 # What a babysitter may do is the deployment's call. Its own babysit.md, when
 # it has one, is the session's prompt in place of the engine's (the same

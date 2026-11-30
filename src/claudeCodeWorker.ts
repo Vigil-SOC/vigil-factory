@@ -41,7 +41,7 @@
 
 import { execFile, execFileSync, spawn, type ChildProcess } from 'node:child_process';
 import { randomUUID } from 'node:crypto';
-import { existsSync, mkdirSync, readFileSync, readdirSync, rmSync, statSync } from 'node:fs';
+import { chmodSync, existsSync, mkdirSync, readFileSync, readdirSync, rmSync, statSync, writeFileSync } from 'node:fs';
 import { homedir } from 'node:os';
 import { resolve } from 'node:path';
 import { promisify } from 'node:util';
@@ -51,8 +51,9 @@ import {
   type CursorEnvironment,
 } from './container.ts';
 import { ghCommitIdentity } from './github.ts';
+import { GITHUB_APP_SECRET_ENV_VARS } from './githubApp.ts';
 import {
-  findDocker, forgetSession, installBin, machinePaths, recordSession, releaseSlot, resetWait, sessionEnv, sweepDeadSessions, teardown, waitedMs,
+  findDocker, findGh, forgetSession, installBin, machinePaths, recordSession, releaseSlot, resetWait, sessionEnv, sweepDeadSessions, teardown, waitedMs,
   type MachinePaths,
 } from './localMachine.ts';
 import {
@@ -168,6 +169,10 @@ export interface ClaudeCodeWorkerOptions {
   /** Token the agent's `git push` and `gh` use. Null = the machine's own
    *  credentials (gh login, git credential helper), which is the local case. */
   ghToken: string | null;
+  /** Dynamic token supplier (GitHub App installation tokens). When set, tokens
+   *  are refreshed into `machine.tokenFile` (0600) for host turns and passed
+   *  fresh into containers on every turn; private key env vars are stripped. */
+  resolveGhToken?: () => Promise<string | null>;
   /** Usage, in percent of either subscription window, at which no run starts
    *  until that window resets. Null: never wait. */
   pauseAtUsagePercent: number | null;
@@ -471,6 +476,26 @@ function task(opts: NoteOpts): string {
   return `${where} You are on branch \`${opts.branch}\`; stay on it. Commit your work there, push it to origin, and open the pull request with \`gh pr create\` — \`gh\` and \`git push\` are already authenticated. The PR must exist before you finish, and your final message must include its URL. Do not merge it. ${foreground}`;
 }
 
+const sq = (s: string) => `'${s.replace(/'/g, `'\\''`)}'`;
+
+/**
+ * A git `prepare-commit-msg` hook that stamps attribution trailers on every
+ * non-merge commit without duplicating trailers the message already carries.
+ */
+export function commitTrailerHookScript(trailers: string[]): string {
+  const args = trailers.map((t) => `--trailer ${sq(t)}`).join(' ');
+  return `#!/bin/sh
+# Installed by the software factory to stamp attribution trailers on commits.
+case "\${2:-}" in
+  merge|squash) exit 0 ;;
+esac
+git interpret-trailers --in-place --if-exists doNothing ${args} "$1"
+`;
+}
+
+/** How often a long-running tick refreshes the GitHub App installation token file (tokens last 60 min). */
+const TOKEN_REFRESH_INTERVAL_MS = 40 * 60_000;
+
 export class ClaudeCodeWorker implements CodingWorker {
   readonly runsEndWithProcess = true;
   private readonly runs = new Map<string, Run>();
@@ -483,6 +508,8 @@ export class ClaudeCodeWorker implements CodingWorker {
   private readonly machine: MachinePaths;
   private readonly docker: string | null;
   private claudeVersion: string | null = null;
+  private currentGhToken: string | null;
+  private tokenRefresher: NodeJS.Timeout | null = null;
   /** The sessions this machine runs at once: a clone or container being set
    *  up, or a turn in progress. Between turns a session holds no place. */
   private readonly turns: Gate;
@@ -494,15 +521,17 @@ export class ClaudeCodeWorker implements CodingWorker {
     if (!m) throw new Error(`ClaudeCodeWorker: cannot read owner/repo from ${opts.repoUrl}`);
     this.owner = m[1]!;
     this.repoName = m[2]!;
+    this.currentGhToken = opts.ghToken;
     this.turns = new Gate(opts.maxSessions ?? Infinity);
     mkdirSync(opts.workRoot, { recursive: true });
     this.sweepWorkspaces();
     this.machine = machinePaths(opts.machineRoot ?? resolve(opts.workRoot, '..', 'machine'));
     this.docker = findDocker(this.machine);
-    installBin(this.machine, this.docker);
+    installBin(this.machine, this.docker, { gh: opts.resolveGhToken ? findGh(this.machine) : null });
     // A tick that dies must not leave implementers running headless on the
     // machine with nobody to read their result.
     const killAll = () => {
+      if (this.tokenRefresher) clearInterval(this.tokenRefresher);
       for (const run of this.runs.values()) run.child.kill('SIGTERM');
       for (const session of this.sessions.values()) {
         if (session.container && this.docker) {
@@ -553,14 +582,35 @@ export class ClaudeCodeWorker implements CodingWorker {
     }
   }
 
+  /** Refreshes the GitHub App installation token and updates `machine.tokenFile` (0600). */
+  private async refreshGhToken(): Promise<string | null> {
+    if (!this.opts.resolveGhToken) return this.currentGhToken;
+    const tok = await this.opts.resolveGhToken();
+    this.currentGhToken = tok;
+    if (tok) {
+      mkdirSync(this.machine.root, { recursive: true });
+      writeFileSync(this.machine.tokenFile, tok, { mode: 0o600 });
+      chmodSync(this.machine.tokenFile, 0o600);
+      if (!this.tokenRefresher) {
+        this.tokenRefresher = setInterval(() => {
+          void this.refreshGhToken().catch((err: Error) => this.log(`GitHub App token refresh failed: ${err.message}`));
+        }, TOKEN_REFRESH_INTERVAL_MS);
+        this.tokenRefresher.unref();
+      }
+    }
+    return tok;
+  }
+
   /** The env every git and claude process gets. GH_TOKEN reaches `gh` and,
-   *  through the credential helper set below, `git push`. An agent's also
-   *  marks everything it starts as its session's. */
+   *  through the credential helper set below, `git push`. App private-key vars
+   *  are stripped so coding agents only ever see short-lived tokens. An agent's
+   *  env also marks everything it starts as its session's. */
   private childEnv(sessionId?: string): NodeJS.ProcessEnv {
     const env: NodeJS.ProcessEnv = { ...process.env };
-    if (this.opts.ghToken) {
-      env['GH_TOKEN'] = this.opts.ghToken;
-      env['GITHUB_TOKEN'] = this.opts.ghToken;
+    for (const secret of GITHUB_APP_SECRET_ENV_VARS) delete env[secret];
+    if (this.currentGhToken) {
+      env['GH_TOKEN'] = this.currentGhToken;
+      env['GITHUB_TOKEN'] = this.currentGhToken;
     }
     const session = sessionId ? this.sessions.get(sessionId) : undefined;
     if (session) Object.assign(env, sessionEnv(this.machine, this.ref(sessionId!, session), process.env['PATH'], process.pid));
@@ -594,17 +644,48 @@ export class ClaudeCodeWorker implements CodingWorker {
     return stdout.trim();
   }
 
+  private async installCommitTrailerHook(
+    workspace: string,
+    trailers: string[],
+    container: { name: string; user: string } | null,
+  ): Promise<void> {
+    if (trailers.length === 0) return;
+    const hooksPath = await this.git(['config', 'core.hooksPath'], workspace, container ?? undefined).catch(() => '');
+    if (hooksPath) return;
+    const script = commitTrailerHookScript(trailers);
+    if (container) {
+      await execIn(
+        this.docker!,
+        container.name,
+        container.user,
+        workspace,
+        ['sh', '-c', 'f=.git/hooks/prepare-commit-msg; [ -e "$f" ] || { mkdir -p .git/hooks && printf %s "$1" > "$f" && chmod +x "$f"; }', '_', script],
+        { env: this.childEnv() },
+      );
+    } else {
+      const hookDir = resolve(workspace, '.git', 'hooks');
+      const hookFile = resolve(hookDir, 'prepare-commit-msg');
+      if (existsSync(hookFile)) return;
+      mkdirSync(hookDir, { recursive: true });
+      writeFileSync(hookFile, script, { mode: 0o755 });
+      chmodSync(hookFile, 0o755);
+    }
+  }
+
   /** Clone at the pinned commit and, for a run that is expected to open a PR,
    *  put the agent on a branch of its own. With `container`, all of it happens
    *  in a fresh container, whose environment then boots. */
   private async prepareWorkspace(sessionId: string, opts: StartOptions): Promise<Session> {
+    await this.refreshGhToken();
     const container = opts.container ? await this.startSessionContainer(sessionId) : null;
     const workspace = container ? `${homeOf(container.user)}/${this.repoName}` : resolve(this.opts.workRoot, sessionId);
     const git = (args: string[], cwd?: string) => this.git(args, cwd, container ?? undefined);
-    // The helper reads GH_TOKEN from the environment at push time, so the
-    // token is never written to disk. A container always has one.
-    const helper = '!f() { echo username=x-access-token; echo "password=$GH_TOKEN"; }; f';
-    const credential = this.opts.ghToken || container ? ['-c', `credential.helper=${helper}`] : [];
+    // The helper reads GH_TOKEN at push time (or the refreshed App token file
+    // on host runs, so turns past 1 hour stay authenticated).
+    const helper = !container && this.opts.resolveGhToken
+      ? `!f() { tok=$(cat ${sq(this.machine.tokenFile)} 2>/dev/null || printf %s "$GH_TOKEN"); echo username=x-access-token; echo "password=$tok"; }; f`
+      : '!f() { echo username=x-access-token; echo "password=$GH_TOKEN"; }; f';
+    const credential = this.currentGhToken || container ? ['-c', `credential.helper=${helper}`] : [];
     try {
       await retrying(
         () => git(['clone', '--quiet', ...credential, this.opts.repoUrl, workspace]),
@@ -623,10 +704,10 @@ export class ClaudeCodeWorker implements CodingWorker {
       } else if (this.opts.startingRef) {
         await git(['checkout', '--quiet', '--detach', this.opts.startingRef], workspace);
       }
-      // Commits need an author; a CI runner or a fresh VM has none configured.
-      const hasIdentity = await git(['config', 'user.email'], workspace).catch(() => '');
-      if (!hasIdentity) {
-        const me = await ghCommitIdentity();
+      // Always configure repo-local identity from the runner's GitHub noreply
+      // address so personal emails in ~/.gitconfig never enter factory commits.
+      const me = await ghCommitIdentity().catch(() => null);
+      if (me) {
         await git(['config', 'user.name', me.name], workspace);
         await git(['config', 'user.email', me.email], workspace);
       }
@@ -634,6 +715,14 @@ export class ClaudeCodeWorker implements CodingWorker {
       if (!branch && opts.autoCreatePR) {
         branch = branchNameFor(opts.name, sessionId);
         await git(['checkout', '--quiet', '-b', branch], workspace);
+      }
+      const hookTrailers = opts.commitTrailers && opts.commitTrailers.length > 0
+        ? [...opts.commitTrailers, `Factory-run: ${sessionId}`]
+        : (branch && !prBranch ? [`Factory-run: ${sessionId}`] : []);
+      if (hookTrailers.length > 0) {
+        await this.installCommitTrailerHook(workspace, hookTrailers, container).catch((err: Error) => {
+          this.log(`session ${sessionId}: could not install commit-trailer hook (${err.message})`);
+        });
       }
       let boot: string[] = [];
       if (container) {
@@ -697,7 +786,8 @@ export class ClaudeCodeWorker implements CodingWorker {
   }
 
   private async containerGhToken(): Promise<string> {
-    if (this.opts.ghToken) return this.opts.ghToken;
+    const fresh = await this.refreshGhToken();
+    if (fresh) return fresh;
     const { stdout } = await execFileAsync('gh', ['auth', 'token']);
     return stdout.trim();
   }
@@ -797,16 +887,18 @@ export class ClaudeCodeWorker implements CodingWorker {
     ];
     let child: ChildProcess;
     if (session.container) {
-      // The login is handed in fresh each run: a container cannot refresh it,
-      // and a run cut off by its expiry is resumed with the next one.
+      // Both tokens are handed in fresh each turn: a container cannot refresh
+      // either, and an App installation token expires after an hour.
       const token = process.env['CLAUDE_CODE_OAUTH_TOKEN'] ?? (await subscriptionToken());
       if (!token) throw new Error('ClaudeCodeWorker: no Claude Code login to hand a container (set CLAUDE_CODE_OAUTH_TOKEN from `claude setup-token`)');
+      const ghToken = await this.containerGhToken();
       const { name, user } = session.container;
-      child = spawn(this.docker!, execArgs(name, user, session.workspace, ['CLAUDE_CODE_OAUTH_TOKEN'], ['claude', ...args], true), {
-        env: { ...process.env, CLAUDE_CODE_OAUTH_TOKEN: token },
+      child = spawn(this.docker!, execArgs(name, user, session.workspace, ['CLAUDE_CODE_OAUTH_TOKEN', 'GH_TOKEN'], ['claude', ...args], true), {
+        env: { ...process.env, CLAUDE_CODE_OAUTH_TOKEN: token, GH_TOKEN: ghToken },
         stdio: ['pipe', 'pipe', 'pipe'],
       });
     } else {
+      await this.refreshGhToken();
       recordSession(this.machine, this.ref(sessionId, session), process.pid);
       resetWait(this.machine, sessionId);
       child = spawn(this.opts.bin, args, {

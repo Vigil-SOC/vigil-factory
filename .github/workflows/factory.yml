@@ -104,6 +104,12 @@ jobs:
           # is scoped to this repo and cannot label/PR the target repo. The
           # claude-code worker's agents push and open PRs with it too.
           GH_TOKEN: ${{ secrets.FACTORY_GH_TOKEN }}
+          # Optional GitHub App identity: when set, the factory mints 1-hour
+          # installation tokens as the App's bot instead of using GH_TOKEN.
+          FACTORY_GH_APP_ID: ${{ secrets.FACTORY_GH_APP_ID }}
+          FACTORY_GH_APP_PRIVATE_KEY: ${{ secrets.FACTORY_GH_APP_PRIVATE_KEY }}
+          FACTORY_GH_APP_INSTALLATION_ID: ${{ secrets.FACTORY_GH_APP_INSTALLATION_ID }}
+          FACTORY_OPERATOR: ${{ vars.FACTORY_OPERATOR }}
           # Credentials handed to the coding agents (worker.agentEnv in
           # factory.config.json). Cursor agents get them as session env vars;
           # claude-code agents inherit them from this step. One unset here is

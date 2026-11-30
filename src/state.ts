@@ -10,6 +10,7 @@ import { resolve } from 'node:path';
 import type { CurrentRun } from './types.ts';
 import type { FactoryConfig } from './config.ts';
 import { backportLabelOn, repoSlug } from './config.ts';
+import { sameLogin } from './attribution.ts';
 import { addIssueLabels, addPrLabels, closePr, commentOnIssue, commentOnPr, ensureLabel, ghLogin, issueLabels, labelHistory, linkedIssueNumber, listIssuesByLabel, listOpenPrs, listPrsByLabel, markPrReady, prMergeable, referenceState, removeIssueLabels, type PrData } from './github.ts';
 import { factoryComment } from './groom.ts';
 import { leakedClaims, orphanedPrs, pastGrace, phaseOrphans, spentVerdicts, unclaimedAnswers, unheldClaims, unrecordedOutcomes, withSource, type OrphanPhase } from './outcomes.ts';
@@ -39,8 +40,8 @@ export async function ownPrs<T extends { author: { login: string }; url: string 
     return null;
   });
   if (me === null) return prs;
-  const own = prs.filter((pr) => pr.author.login === me);
-  const others = prs.filter((pr) => pr.author.login !== me);
+  const own = prs.filter((pr) => sameLogin(pr.author.login, me));
+  const others = prs.filter((pr) => !sameLogin(pr.author.login, me));
   if (others.length > 0) log(`not ours, so not counted: ${others.map((pr) => `${pr.url} (${pr.author.login})`).join(' ')}`);
   return own;
 }

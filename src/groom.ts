@@ -329,9 +329,10 @@ const qualifyRefs = (body: string, repo: string): string =>
     .join('');
 
 /** What a refiled copy opens with, then the original's own words. */
-export function refiledBody(task: Task): string {
+export function refiledBody(task: Task, requester?: string | null): string {
   const [, owner, name] = new URL(task.url).pathname.split('/');
-  return `${refiledOpening(task)}${task.author ? `, filed by @${task.author}` : ''}.\n\n${qualifyRefs(task.body, `${owner}/${name}`)}`;
+  const who = requester ?? task.author;
+  return `${refiledOpening(task)}${who ? `, filed by @${who}` : ''}.\n\n${qualifyRefs(task.body, `${owner}/${name}`)}`;
 }
 
 /** The epic record the current verdict was judged against, if it named one. */

@@ -23,15 +23,15 @@ G=(--project "$PROJECT" --zone "$ZONE" --tunnel-through-iap --quiet)
 umask 077
 tmp="$(mktemp)"
 trap 'rm -f "$tmp"' EXIT
-grep -vE '^[[:space:]]*(GH_TOKEN|GITHUB_TOKEN)[[:space:]]*=' "$ROOT/.env" > "$tmp" || true
+grep -vE '^[[:space:]]*(GH_TOKEN|GITHUB_TOKEN|FACTORY_GH_APP_ID|FACTORY_GH_APP_PRIVATE_KEY|FACTORY_GH_APP_PRIVATE_KEY_PATH|FACTORY_GH_APP_INSTALLATION_ID)[[:space:]]*=' "$ROOT/.env" > "$tmp" || true
 
 gcloud compute ssh "$NAME" "${G[@]}" --command "mkdir -p ~/$DIR_NAME && rm -f /tmp/factory.env"
 gcloud compute scp "$tmp" "$NAME:/tmp/factory.env" "${G[@]}"
 gcloud compute ssh "$NAME" "${G[@]}" --command "f=~/$DIR_NAME/.env"'
   set -e; umask 077
-  { cat /tmp/factory.env; grep -E "^[[:space:]]*GH_TOKEN[[:space:]]*=" "$f" 2>/dev/null || true; } > "$f.new"
+  { cat /tmp/factory.env; grep -E "^[[:space:]]*(GH_TOKEN|FACTORY_GH_APP_ID|FACTORY_GH_APP_PRIVATE_KEY|FACTORY_GH_APP_PRIVATE_KEY_PATH|FACTORY_GH_APP_INSTALLATION_ID)[[:space:]]*=" "$f" 2>/dev/null || true; } > "$f.new"
   install -m 600 "$f.new" "$f"; rm -f "$f.new" /tmp/factory.env
-  grep -qE "^[[:space:]]*GH_TOKEN[[:space:]]*=[[:space:]]*[^[:space:]]" "$f" \
-    && echo "kept the GH_TOKEN already on the VM" \
-    || echo "no GH_TOKEN on the VM yet: append GH_TOKEN=<token> to $f (see contrib/gcp/README.md)"'
+  grep -qE "^[[:space:]]*(GH_TOKEN|FACTORY_GH_APP_ID)[[:space:]]*=[[:space:]]*[^[:space:]]" "$f" \
+    && echo "kept the GitHub credentials already on the VM" \
+    || echo "no GH_TOKEN or FACTORY_GH_APP_ID on the VM yet: configure one in $f (see contrib/gcp/README.md)"'
 echo "pushed .env to $NAME:~/$DIR_NAME/.env"

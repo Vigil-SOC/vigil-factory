@@ -1,19 +1,75 @@
-// Thin wrapper around the `gh` CLI. Uses gh's own auth (or GH_TOKEN when set),
-// which keeps token plumbing out of the factory for both local and CI runs.
+// Thin wrapper around the `gh` CLI. Uses gh's own auth (or GH_TOKEN when set,
+// or installation tokens minted by GitHubAppAuth when configured), which keeps
+// token plumbing out of the rest of the factory for both local and CI runs.
 
 import { execFile, spawn } from 'node:child_process';
 import { promisify } from 'node:util';
 import type { ReviewPr } from './review.ts';
 import type { DepsPr } from './deps.ts';
 import type { AdvisoryReport, CodeScanningAlert, DependabotAlert, Severity } from './security.ts';
+import { isBotLogin, loginAliases } from './attribution.ts';
+import { GitHubAppAuth, loadGitHubAppConfig } from './githubApp.ts';
 import { distrustMarkers } from './groom.ts';
 
 const execFileAsync = promisify(execFile);
 
+let defaultRepo: string | undefined;
+let configuredAppSlug: string | undefined;
+let appAuth: GitHubAppAuth | null | undefined;
+let trusted: Promise<Set<string>> | undefined;
+let user: Promise<{ login: string; id: number }> | undefined;
+const profileCache = new Map<string, Promise<UserProfile>>();
+
+/**
+ * Configures GitHub App auth and repo/slug defaults for this process.
+ * Safe to call at startup; if never called, env vars are read lazily on first use.
+ */
+export function configureGitHub(opts: {
+  repo?: string | undefined;
+  appSlug?: string | undefined;
+  appAuth?: GitHubAppAuth | null | undefined;
+} = {}): void {
+  if (opts.repo !== undefined) defaultRepo = opts.repo;
+  if (opts.appSlug !== undefined) configuredAppSlug = opts.appSlug;
+  if ('appAuth' in opts) appAuth = opts.appAuth;
+  trusted = undefined;
+  user = undefined;
+}
+
+function resolveAppAuth(): GitHubAppAuth | null {
+  if (appAuth !== undefined) return appAuth;
+  const cfg = loadGitHubAppConfig();
+  appAuth = cfg ? new GitHubAppAuth(cfg) : null;
+  return appAuth;
+}
+
+/** True when GitHub App credentials are configured for this process. */
+export function hasGitHubAppAuth(): boolean {
+  return resolveAppAuth() !== null;
+}
+
+/**
+ * A fresh GitHub token for git pushes, containers, or external scripts:
+ * mints/refreshes an installation token when GitHub App auth is configured,
+ * otherwise returns `GH_TOKEN` / `GITHUB_TOKEN` (or null when using `gh` login).
+ */
+export async function freshGitHubToken(repo?: string): Promise<string | null> {
+  const auth = resolveAppAuth();
+  if (auth) return auth.token(repo ?? defaultRepo);
+  return process.env['GH_TOKEN'] ?? process.env['GITHUB_TOKEN'] ?? null;
+}
+
+async function ghEnv(): Promise<NodeJS.ProcessEnv | undefined> {
+  const auth = resolveAppAuth();
+  if (!auth) return undefined;
+  return { ...process.env, GH_TOKEN: await auth.token(defaultRepo) };
+}
+
 /** Same as `gh`, but feeds `input` on stdin — for bodies too long for argv. */
 async function ghStdin(args: string[], input: string): Promise<string> {
+  const env = await ghEnv();
   return new Promise((res, rej) => {
-    const child = spawn('gh', args);
+    const child = spawn('gh', args, env ? { env } : undefined);
     let out = '';
     let err = '';
     child.stdout.on('data', (d) => { out += d; });
@@ -29,8 +85,10 @@ async function ghStdin(args: string[], input: string): Promise<string> {
 
 export async function gh(args: string[]): Promise<string> {
   try {
+    const env = await ghEnv();
     const { stdout } = await execFileAsync('gh', args, {
       maxBuffer: 32 * 1024 * 1024,
+      ...(env ? { env } : {}),
     });
     return stdout;
   } catch (err) {
@@ -63,21 +121,22 @@ export interface IssueData {
  */
 const ALL_OPEN_ISSUES = 10_000;
 
-let trusted: Promise<Set<string>> | undefined;
-
 /**
- * Who may write a factory marker: this runner's own account, and every member
- * of the org that owns the repo. Membership is read with the runner's token, so
- * private members count. A repo a user owns has no org, and trusts only the runner.
+ * Who may write a factory marker: this runner's own account, any configured
+ * factory App identity, and every member of the org that owns the repo.
+ * Membership is read with the runner's token, so private members count. A repo
+ * a user owns has no org, and trusts only the runner.
  *
- * A token that reaches the org but cannot see its private members (a
+ * A human token that reaches the org but cannot see its private members (a
  * fine-grained PAT without the org's Members: read) gets back a list without
  * the runner in it. Trusting only itself then is not safe, it is a loop: every
  * other runner's groom comment reads as a human reply, so each runner's groom
  * voids the others' and the same epics are groomed on every tick. So that
- * stops the tick, saying what the token is missing.
+ * stops the tick, saying what the token is missing. A GitHub App bot is never
+ * listed in `orgs/{owner}/members`, so the membership self-check is skipped
+ * for bot logins.
  */
-function trustedAuthors(repo: string): Promise<Set<string>> {
+export function trustedAuthors(repo: string): Promise<Set<string>> {
   return (trusted ??= (async () => {
     const owner = repo.split('/')[0]!;
     const [me, members] = await Promise.all([
@@ -85,10 +144,12 @@ function trustedAuthors(repo: string): Promise<Set<string>> {
       gh(['api', '--paginate', `orgs/${owner}/members`, '--jq', '.[].login'])
         .then((out) => out.split('\n').filter(Boolean), () => null),
     ]);
-    if (members && !members.includes(me)) {
+    if (members && !isBotLogin(me) && !members.includes(me)) {
       throw new Error(`${me}'s token cannot see ${owner}'s members, so other runners' factory comments would read as human replies and their grooms would void each other's. Give the token the organization permission Members: read (or read:org), or run as a member of ${owner}.`);
     }
-    return new Set([me, ...(members ?? [])]);
+    const app = configuredAppSlug ?? process.env['FACTORY_GH_APP_SLUG']?.trim();
+    const appAliases = app ? loginAliases(`${app.replace(/^app\//i, '').replace(/\[bot\]$/i, '')}[bot]`) : [];
+    return new Set([...loginAliases(me), ...appAliases, ...(members ?? [])]);
   })());
 }
 
@@ -160,8 +221,11 @@ export async function labelHistory(repo: string, issues: number[], kind: 'issue'
     const query = `query($owner: String!, $name: String!) { repository(owner: $owner, name: $name) { ${fields.join(' ')} } }`;
     // GitHub answers what it can resolve and errors on the rest, and gh then
     // exits non-zero with the partial answer on stdout.
-    const stdout = await execFileAsync('gh', ['api', 'graphql', '-f', `owner=${owner}`, '-f', `name=${name}`, '-f', `query=${query}`], { maxBuffer: 32 * 1024 * 1024 })
-      .then((r) => r.stdout, (err: { stdout?: string }) => err.stdout ?? '');
+    const env = await ghEnv();
+    const stdout = await execFileAsync('gh', ['api', 'graphql', '-f', `owner=${owner}`, '-f', `name=${name}`, '-f', `query=${query}`], {
+      maxBuffer: 32 * 1024 * 1024,
+      ...(env ? { env } : {}),
+    }).then((r) => r.stdout, (err: { stdout?: string }) => err.stdout ?? '');
     type Node = { state: string; labels: { nodes: { name: string }[] }; timelineItems: { nodes: { createdAt?: string; label?: { name: string } }[] } } | null;
     let found: Record<string, Node> | undefined;
     try {
@@ -201,23 +265,49 @@ export interface PrData {
 
 const PR_FIELDS = 'number,url,title,state,isDraft,createdAt,mergedAt,closedAt,body,reviews,comments,headRefName,additions,deletions,author';
 
-let user: Promise<{ login: string; id: number }> | undefined;
+async function resolveGhUser(): Promise<{ login: string; id: number }> {
+  const auth = resolveAppAuth();
+  if (auth) return auth.botIdentity(defaultRepo);
+  try {
+    return await ghJson<{ login: string; id: number }>(['api', 'user']);
+  } catch (err) {
+    // An externally-minted GitHub App installation token gets 403 from GET /user.
+    const slug = (configuredAppSlug ?? process.env['FACTORY_GH_APP_SLUG']?.trim())
+      ?.replace(/^app\//i, '')
+      .replace(/\[bot\]$/i, '');
+    if (slug) {
+      const bot = await ghJson<{ login: string; id: number }>(['api', `users/${encodeURIComponent(`${slug}[bot]`)}`]);
+      return { login: bot.login || `${slug}[bot]`, id: bot.id };
+    }
+    try {
+      const gql = await ghJson<{ data?: { viewer?: { login: string; databaseId: number } } }>([
+        'api', 'graphql', '-f', 'query={ viewer { login databaseId } }',
+      ]);
+      if (gql.data?.viewer?.login && gql.data.viewer.databaseId) {
+        return { login: gql.data.viewer.login, id: gql.data.viewer.databaseId };
+      }
+    } catch {
+      // fall through to original error
+    }
+    throw err;
+  }
+}
 
 /** The account this runner acts as on GitHub, and so the author of every PR it opens. */
 export function ghLogin(): Promise<string> {
-  return (user ??= ghJson<{ login: string; id: number }>(['api', 'user'])).then((u) => u.login);
+  return (user ??= resolveGhUser()).then((u) => u.login);
 }
 
 /**
- * The author of the commits an agent makes where no git identity is set (a CI
- * runner, a fresh VM, a container): the runner's own account, by its noreply
- * address, so GitHub attributes each commit to the account that pushed it. An
- * address that maps to no account makes a commit "unattributed", and the
- * target repo's ruleset then holds any PR carrying one for an extra approval:
- * the factory's fixes on someone else's PR could never merge.
+ * The author of the commits an agent makes: the runner's own GitHub account
+ * (or GitHub App bot) by its noreply address, so GitHub attributes each commit
+ * to the account that pushed it without leaking personal addresses from local
+ * git config. An address that maps to no account makes a commit "unattributed",
+ * and the target repo's ruleset then holds any PR carrying one for an extra
+ * approval: the factory's fixes on someone else's PR could never merge.
  */
 export async function ghCommitIdentity(): Promise<{ name: string; email: string }> {
-  const u = await (user ??= ghJson<{ login: string; id: number }>(['api', 'user']));
+  const u = await (user ??= resolveGhUser());
   return { name: u.login, email: `${u.id}+${u.login}@users.noreply.github.com` };
 }
 
@@ -347,6 +437,13 @@ export async function addPrLabels(repo: string, prUrl: string, labels: string[])
     'api', `repos/${repo}/issues/${prNumber}/labels`,
     ...labels.flatMap((l) => ['-f', `labels[]=${l}`]),
   ]);
+}
+
+/** Replace a PR's description via REST (avoids `gh pr edit`'s deprecated Projects-classic GraphQL query). */
+export async function editPrBody(repo: string, prUrl: string, body: string): Promise<void> {
+  const prNumber = prUrl.match(/\/pull\/(\d+)/)?.[1];
+  if (!prNumber) throw new Error(`cannot parse PR number from ${prUrl}`);
+  await ghStdin(['api', '-X', 'PATCH', `repos/${repo}/pulls/${prNumber}`, '--input', '-'], JSON.stringify({ body }));
 }
 
 export async function createIssue(
@@ -670,9 +767,41 @@ export async function approvalIsAllThatIsMissing(repo: string, prUrl: string): P
   }
 }
 
+export interface UserProfile {
+  login: string;
+  name: string | null;
+  id: number;
+}
+
+/** A GitHub user's login, display name, and numeric id (cached per process). */
+export function userProfile(login: string): Promise<UserProfile> {
+  const key = login.toLowerCase();
+  let pending = profileCache.get(key);
+  if (!pending) {
+    pending = ghJson<{ login: string; name?: string | null; id: number }>(['api', `users/${encodeURIComponent(login)}`])
+      .then((u) => ({ login: u.login || login, name: u.name?.trim() || null, id: u.id }))
+      .catch((err) => {
+        profileCache.delete(key);
+        throw err;
+      });
+    profileCache.set(key, pending);
+  }
+  return pending;
+}
+
 /** A GitHub user's numeric id: what a noreply co-author address is built on. */
 export async function userId(login: string): Promise<number> {
-  return (await ghJson<{ id: number }>(['api', `users/${login}`])).id;
+  return (await userProfile(login)).id;
+}
+
+/** Fetch an issue's author and body (for resolving a closed parent epic's requester). */
+export async function fetchIssueAuthor(repo: string, issue: number): Promise<{ author: string | null; body: string } | null> {
+  try {
+    const data = await ghJson<{ user?: { login?: string } | null; body?: string | null }>(['api', `repos/${repo}/issues/${issue}`]);
+    return { author: data.user?.login ?? null, body: data.body ?? '' };
+  } catch {
+    return null;
+  }
 }
 
 /**
@@ -690,8 +819,13 @@ export async function collaboratorPermission(repo: string, login: string): Promi
   }
 }
 
-/** Extract "Closes #N" / "#N" issue references from a PR body. */
+/** Extract the target issue number from a PR body (`Closes: #N`, `Closes #N`, `Part of #N`, or bare `#N`, ignoring `Epic: #N`). */
 export function linkedIssueNumber(prBody: string): number | null {
-  const m = prBody.match(/(?:close[sd]?|fix(?:e[sd])?|resolve[sd]?)\s+#(\d+)/i) ?? prBody.match(/#(\d+)/);
-  return m ? Number(m[1]) : null;
+  const close = prBody.match(/\b(?:close[sd]?|fix(?:e[sd])?|resolve[sd]?):?\s+#(\d+)/i);
+  if (close) return Number(close[1]);
+  const partOf = prBody.match(/\bpart\s+of:?\s+#(\d+)/i);
+  if (partOf) return Number(partOf[1]);
+  const withoutEpic = prBody.replace(/^Epic:\s*#\d+\s*$/gim, '');
+  const bare = withoutEpic.match(/#(\d+)/);
+  return bare ? Number(bare[1]) : null;
 }

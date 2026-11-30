@@ -79,6 +79,32 @@ describe('the docker shim', () => {
   });
 });
 
+describe('the gh shim', () => {
+  it('reads the refreshed token from tokenFile and is removed when disabled', () => {
+    const fakeGh = resolve(root, 'real-gh');
+    writeFileSync(fakeGh, '#!/bin/sh\necho "$GH_TOKEN:$*"\n');
+    chmodSync(fakeGh, 0o755);
+
+    installBin(paths, null, { gh: fakeGh });
+    writeFileSync(paths.tokenFile, 'ghs_refreshed_1');
+    const out1 = execFileSync(resolve(paths.bin, 'gh'), ['pr', 'create'], {
+      env: { PATH: process.env['PATH'], GH_TOKEN: 'stale' },
+      encoding: 'utf8',
+    }).trim();
+    expect(out1).toBe('ghs_refreshed_1:pr create');
+
+    writeFileSync(paths.tokenFile, 'ghs_refreshed_2');
+    const out2 = execFileSync(resolve(paths.bin, 'gh'), ['pr', 'view'], {
+      env: { PATH: process.env['PATH'], GH_TOKEN: 'stale' },
+      encoding: 'utf8',
+    }).trim();
+    expect(out2).toBe('ghs_refreshed_2:pr view');
+
+    installBin(paths, null);
+    expect(() => execFileSync(resolve(paths.bin, 'gh'), ['pr', 'view'])).toThrow();
+  });
+});
+
 describe('teardown', () => {
   const children: ChildProcess[] = [];
   afterEach(() => { for (const c of children) c.kill('SIGKILL'); });

@@ -63,6 +63,7 @@ function config(maxConcurrentJobs: number): FactoryConfig {
     assignedIssues: { groom: true, implement: false },
     tests: { keep: false },
     verify: {},
+    identity: {},
     telemetryDir: 'telemetry',
     staleRunHours: 24,
     maxConcurrentJobs,
@@ -449,6 +450,19 @@ describe('reconcileOutcomes: what a dead pipeline left behind', () => {
 
     await state.reconcileOutcomes(() => {});
     expect(markPrReady).toHaveBeenCalledWith('o/r', 'https://github.com/o/r/pull/12');
+  });
+
+  it('matches app/<slug> PR authors against <slug>[bot] runner identity in ownPrs', async () => {
+    const { state } = stateFor(2);
+    ghLogin.mockResolvedValue('acme-factory[bot]');
+    listPrsByLabel.mockResolvedValue([
+      { url: 'https://github.com/o/r/pull/10', title: 'Bot PR', author: { login: 'app/acme-factory' } },
+      { url: 'https://github.com/o/r/pull/11', title: 'Human PR', author: { login: 'someone-else' } },
+    ]);
+
+    const cap = await state.capacity(() => {});
+    expect(cap.openPrs).toEqual([{ url: 'https://github.com/o/r/pull/10', title: 'Bot PR' }]);
+    expect(cap.slots).toBe(1);
   });
 });
 
