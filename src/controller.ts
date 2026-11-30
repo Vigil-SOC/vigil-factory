@@ -30,10 +30,12 @@
 
 import { resolve } from 'node:path';
 import type { CodingWorker, CurrentRun, DepsRecord, EnvRecord, GoalRecord, GroomRecord, ReviewRecord, RunHandle, RunRecord, RunResult, SecurityRecord, SimplifyRecord, Task, TokenUsage } from './types.ts';
-import { agentCredentials, backportLabelOn, claudeBin, epicGroomModel, githubTokenForAgents, goalModel, reviewModel, loadConfig, loadDotEnv, loadPrinciples, loadVerification, projectRoot, repoSlug, requireCursorApiKey, type FactoryConfig } from './config.ts';
+import { agentCredentials, backportLabelOn, claudeBin, epicGroomModel, githubTokenForAgents, goalModel, museBin, reviewModel, loadConfig, loadDotEnv, loadPrinciples, loadVerification, projectRoot, repoSlug, requireCursorApiKey, type FactoryConfig } from './config.ts';
 import { RunBudgetExceeded } from './types.ts';
 import { CursorWorker } from './worker.ts';
 import { ClaudeCodeWorker } from './claudeCodeWorker.ts';
+import { MuseCodeWorker } from './museCodeWorker.ts';
+import { MuseQueueWorker } from './museQueueWorker.ts';
 import { GitHubIssueSource } from './workSource.ts';
 import { FactoryState, ownPrs } from './state.ts';
 import { Telemetry } from './telemetry.ts';
@@ -105,6 +107,33 @@ export async function buildWorker(config: FactoryConfig): Promise<CodingWorker> 
       });
       const version = await worker.check();
       log(`claude-code worker: ${version}; agents ${githubTokenForAgents() ? 'push with GH_TOKEN' : "push with this machine's own git/gh login"}`);
+      return worker;
+    }
+    case 'muse-code': {
+      const worker = new MuseCodeWorker({
+        ...common,
+        maxRunMinutes: config.worker.localMaxRunMinutes ?? config.worker.maxRunMinutes,
+        bin: museBin(config),
+        workRoot: resolve(projectRoot, config.telemetryDir, 'workspaces'),
+        ghToken: githubTokenForAgents(),
+        maxSessions: config.worker.localMaxSessions ?? 1,
+      });
+      const checked = await worker.check();
+      log(`muse-code worker: ${checked}; agents ${githubTokenForAgents() ? 'push with GH_TOKEN' : "push with this machine's own git/gh login"}`);
+      return worker;
+    }
+    case 'muse-queue': {
+      // A queue, not a runtime: nothing here runs the work. The worker writes
+      // it into queue/ under the deployment root for a Muse agent in session
+      // to drain; see museQueueWorker.ts.
+      const worker = new MuseQueueWorker({
+        repoUrl: config.repo.url,
+        startingRef: sha,
+        projectRoot,
+        queuePollMinutes: config.worker.queuePollMinutes ?? 5,
+      });
+      const checked = await worker.check();
+      log(`muse-queue worker: ${checked}; poll window ${config.worker.queuePollMinutes ?? 5} minutes`);
       return worker;
     }
   }
