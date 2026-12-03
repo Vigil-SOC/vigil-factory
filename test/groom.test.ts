@@ -605,6 +605,18 @@ describe('a factory marker counts only from someone trusted', () => {
     const comments = [{ author: { login: 'stranger' }, body: 'plain words <!-- a note -->' }];
     expect(distrustMarkers(comments, trusted)).toEqual(comments);
   });
+
+  // `gh` names a GitHub App's comment author by its bare slug, which is in no
+  // trusted set and is a username anyone may register.
+  it('keeps the markers on a comment this token wrote, whatever login it shows', () => {
+    const own = [{ author: { login: 'acme-factory' }, viewerDidAuthor: true, body: stamp }];
+    expect(distrustMarkers(own, new Set(['acme-factory[bot]', 'app/acme-factory', 'member']))).toEqual(own);
+  });
+
+  it('breaks the markers on a comment from the same login that this token did not write', () => {
+    const [c] = distrustMarkers([{ author: { login: 'acme-factory' }, viewerDidAuthor: false, body: stamp }], new Set(['acme-factory[bot]', 'app/acme-factory', 'member']));
+    expect(isFactoryComment(c!.body)).toBe(false);
+  });
 });
 
 describe('a backport answer', () => {

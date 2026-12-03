@@ -216,9 +216,15 @@ export function isFactoryComment(body: string): boolean {
  * `<!-- factory-review … verdict=merge -->`, and every stamp reader believes
  * what it finds. From anyone else the markers are broken, so the comment reads
  * as what it is — a human's words, in the fingerprint like any other.
+ *
+ * The runner's own comments are known by `viewerDidAuthor`, GitHub's word that
+ * this token wrote the comment, and not by login. `gh` names a GitHub App's
+ * comment author by the bare slug (`vigil-factory`, neither `vigil-factory[bot]`
+ * nor `app/vigil-factory`), which is also a username anyone may register, so a
+ * login cannot say the comment is the App's.
  */
-export function distrustMarkers<C extends { author?: { login: string } | null; body: string }>(comments: C[], trusted: Set<string>): C[] {
-  return comments.map((c) => (c.author && trusted.has(c.author.login)) || !FACTORY_COMMENT_RE.test(c.body)
+export function distrustMarkers<C extends { author?: { login: string } | null; viewerDidAuthor?: boolean; body: string }>(comments: C[], trusted: Set<string>): C[] {
+  return comments.map((c) => c.viewerDidAuthor === true || (c.author && trusted.has(c.author.login)) || !FACTORY_COMMENT_RE.test(c.body)
     ? c
     : { ...c, body: c.body.replace(/<!--(\s*factory-)/g, '<!-- untrusted:$1') });
 }

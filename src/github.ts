@@ -135,6 +135,10 @@ const ALL_OPEN_ISSUES = 10_000;
  * stops the tick, saying what the token is missing. A GitHub App bot is never
  * listed in `orgs/{owner}/members`, so the membership self-check is skipped
  * for bot logins.
+ *
+ * The set is matched against logins as `gh` spells them, and for an App's
+ * comments that is the bare slug, which is in no alias here: a runner knows
+ * its own comments by `viewerDidAuthor` instead (see `distrustMarkers`).
  */
 export function trustedAuthors(repo: string): Promise<Set<string>> {
   return (trusted ??= (async () => {
@@ -154,7 +158,7 @@ export function trustedAuthors(repo: string): Promise<Set<string>> {
 }
 
 /** `ghJson` for items carrying comments, with markers only from the trusted left standing. */
-async function ghJsonWithComments<T extends { comments: { author?: { login: string } | null; body: string }[] }>(repo: string, args: string[]): Promise<T[]> {
+async function ghJsonWithComments<T extends { comments: { author?: { login: string } | null; viewerDidAuthor?: boolean; body: string }[] }>(repo: string, args: string[]): Promise<T[]> {
   const [items, who] = await Promise.all([ghJson<T[]>(args), trustedAuthors(repo)]);
   return items.map((i) => ({ ...i, comments: distrustMarkers(i.comments ?? [], who) }));
 }
