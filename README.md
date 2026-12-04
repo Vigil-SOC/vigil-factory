@@ -1,4 +1,15 @@
 # Vigil Factory
+[![License: Apache 2.0](https://img.shields.io/github/license/Vigil-SOC/vigil-factory)](LICENSE)
+[![CI](https://github.com/Vigil-SOC/vigil-factory/actions/workflows/ci.yml/badge.svg?branch=main)](https://github.com/Vigil-SOC/vigil-factory/actions/workflows/ci.yml)
+[![Last commit](https://img.shields.io/github/last-commit/Vigil-SOC/vigil-factory)](https://github.com/Vigil-SOC/vigil-factory/commits/main)
+[![Stars](https://img.shields.io/github/stars/Vigil-SOC/vigil-factory)](https://github.com/Vigil-SOC/vigil-factory/stargazers)
+[![Forks](https://img.shields.io/github/forks/Vigil-SOC/vigil-factory)](https://github.com/Vigil-SOC/vigil-factory/forks)
+[![Open issues](https://img.shields.io/github/issues/Vigil-SOC/vigil-factory)](https://github.com/Vigil-SOC/vigil-factory/issues)
+[![Open PRs](https://img.shields.io/github/issues-pr/Vigil-SOC/vigil-factory)](https://github.com/Vigil-SOC/vigil-factory/pulls)
+[![Contributors](https://img.shields.io/github/contributors/Vigil-SOC/vigil-factory)](https://github.com/Vigil-SOC/vigil-factory/graphs/contributors)
+[![Top language](https://img.shields.io/github/languages/top/Vigil-SOC/vigil-factory)](https://github.com/Vigil-SOC/vigil-factory)
+[![Node](https://img.shields.io/badge/node-%3E%3D%2024-brightgreen)](package.json)
+
 
 The software factory the Vigil team uses to build [Vigil](https://github.com/Vigil-SOC/vigil).
 
