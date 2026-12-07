@@ -151,11 +151,24 @@ export function requestedByTrailer(user: AttributionUser): string {
   return `Requested-by: @${user.login}`;
 }
 
+/**
+ * Git trailer naming the requester as a co-author, so GitHub counts them in the
+ * repository's contributors graph and contributor count. GitHub attributes a
+ * co-author only by an email tied to the account, so without the user's id
+ * there is no line.
+ */
+export function requesterCoAuthorTrailer(user: AttributionUser): string | null {
+  if (!user.id) return null;
+  return `Co-authored-by: ${user.name?.trim() || user.login} <${user.id}+${user.login}@users.noreply.github.com>`;
+}
+
 /** Standard git trailer lines for a factory commit or PR description. */
 export function attributionTrailers(attr: Attribution): string[] {
   const lines: string[] = [];
   if (attr.requestedBy && !isBotLogin(attr.requestedBy.login)) {
     lines.push(requestedByTrailer(attr.requestedBy));
+    const coAuthor = requesterCoAuthorTrailer(attr.requestedBy);
+    if (coAuthor) lines.push(coAuthor);
   }
   if (attr.epic) lines.push(`Epic: #${attr.epic}`);
   if (attr.closes) lines.push(`Closes: #${attr.closes}`);
@@ -180,11 +193,27 @@ function trailerKey(line: string): string | null {
   return line.match(TRAILER_LINE_RE)?.[1]?.toLowerCase() ?? null;
 }
 
+/** Keys a block may carry more than once: each line names a different person. */
+const MULTI_VALUED_KEYS = new Set(['co-authored-by']);
+
+export function isMultiValuedTrailer(line: string): boolean {
+  const key = trailerKey(line);
+  return key !== null && MULTI_VALUED_KEYS.has(key);
+}
+
+/** The identity a multi-valued trailer names: its email when it has one, else its whole value. */
+function trailerIdentity(line: string): string {
+  const value = line.slice(line.indexOf(':') + 1).trim();
+  return (value.match(/<([^>]+)>/)?.[1] ?? value).toLowerCase();
+}
+
 /**
  * Ensures the trailing git-trailer block of `body` contains every line in
  * `trailers`, updating existing keys in place and appending missing ones
  * without inserting a blank line between trailers (so `git interpret-trailers`
- * parses the whole block after a squash merge).
+ * parses the whole block after a squash merge). A multi-valued key such as
+ * `Co-authored-by` is never replaced: its line is added unless the block
+ * already names the same person.
  */
 export function appendTrailers(body: string, trailers: string[]): string {
   const clean = trailers.map((t) => t.trim()).filter(Boolean);
@@ -206,7 +235,7 @@ export function appendTrailers(body: string, trailers: string[]): string {
   const byKey = new Map<string, string>();
   for (const t of clean) {
     const key = trailerKey(t);
-    if (key) byKey.set(key, t);
+    if (key && !MULTI_VALUED_KEYS.has(key)) byKey.set(key, t);
   }
   const seen = new Set<string>();
   const merged = lastBlock.map((line) => {
@@ -217,7 +246,13 @@ export function appendTrailers(body: string, trailers: string[]): string {
   });
   for (const t of clean) {
     const key = trailerKey(t);
-    if (key && !seen.has(key)) merged.push(t);
+    if (!key) continue;
+    if (MULTI_VALUED_KEYS.has(key)) {
+      const who = trailerIdentity(t);
+      if (!merged.some((l) => trailerKey(l) === key && trailerIdentity(l) === who)) merged.push(t);
+    } else if (!seen.has(key)) {
+      merged.push(t);
+    }
   }
   return `${[...lines.slice(0, blockStart), ...merged].join('\n')}\n`;
 }
