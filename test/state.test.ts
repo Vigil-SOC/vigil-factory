@@ -41,6 +41,7 @@ vi.mock('../src/github.ts', async (importOriginal) => ({
 }));
 
 const { FactoryState } = await import('../src/state.ts');
+const { factoryComment } = await import('../src/groom.ts');
 const { Telemetry } = await import('../src/telemetry.ts');
 import type { FactoryConfig } from '../src/config.ts';
 import type { LabelHistory } from '../src/github.ts';
@@ -425,6 +426,39 @@ describe('reconcileOutcomes: what a dead pipeline left behind', () => {
     // Not mistaken for issue #42's implementer PR.
     expect(addIssueLabels).not.toHaveBeenCalled();
     expect(closePr).not.toHaveBeenCalled();
+  });
+
+  it('with a backport rule file, an adopted security orphan says the backport question went unanswered', async () => {
+    const dir = mkdtempSync(resolve(tmpdir(), 'factory-state-'));
+    const base = config(3);
+    const withRule = { ...base, groom: { ...base.groom, backport: { label: 'backport', branch: 'release/*', ruleFile: 'backport-rule.md' } } };
+    const state = new FactoryState(withRule, new Telemetry(dir), dir);
+    listOpenPrs.mockResolvedValue([
+      open(20, { headRefName: 'cursor/factory-security-ab52', body: 'Fixes dependabot#95.' }),
+      open(21, { headRefName: 'cursor/factory-simplify-b961', body: 'Closes #42' }),
+    ]);
+
+    await state.reconcileOutcomes(() => {});
+    const security = commentOnPr.mock.calls.find((c) => c[1] === 'https://github.com/o/r/pull/20')![2];
+    expect(security).toContain('answer to the backport question went with it');
+    expect(security).toContain('if the fix belongs on a release line, add the `backport` label by hand');
+    expect(security).toContain('<!-- factory-security alerts=dependabot#95 -->');
+    // Only the factory:security label: nobody read an answer that would earn the other.
+    expect(addPrLabels).toHaveBeenCalledWith('o/r', 'https://github.com/o/r/pull/20', ['factory:security']);
+    expect(commentOnPr.mock.calls.find((c) => c[1] === 'https://github.com/o/r/pull/21')![2]).not.toContain('backport');
+  });
+
+  it('without a rule file, an adopted security orphan\'s comment says nothing of a backport, release line or not', async () => {
+    for (const backport of [undefined, { label: 'backport', branch: 'release/*' }]) {
+      commentOnPr.mockClear();
+      const dir = mkdtempSync(resolve(tmpdir(), 'factory-state-'));
+      const base = config(3);
+      const state = new FactoryState({ ...base, groom: { ...base.groom, ...(backport ? { backport } : {}) } }, new Telemetry(dir), dir);
+      listOpenPrs.mockResolvedValue([open(20, { headRefName: 'cursor/factory-security-ab52', body: 'Fixes dependabot#95.' })]);
+
+      await state.reconcileOutcomes(() => {});
+      expect(commentOnPr.mock.calls[0]![2]).toBe(factoryComment('<!-- factory-security alerts=dependabot#95 -->\n🏭 The security pipeline that opened this died before it took it up, so the factory adopted it as it stands: nobody watched its CI.'));
+    }
   });
 
   it('closes a phase orphan that conflicts, and every review orphan', async () => {

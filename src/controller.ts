@@ -30,7 +30,7 @@
 
 import { resolve } from 'node:path';
 import type { CodingWorker, CurrentRun, DepsRecord, EnvRecord, GoalRecord, GroomRecord, ReviewRecord, RunHandle, RunRecord, RunResult, SecurityRecord, SimplifyRecord, Task, TokenUsage } from './types.ts';
-import { agentCredentials, backportLabelOn, claudeBin, epicGroomModel, githubTokenForAgents, goalModel, operatorLogin, reviewModel, loadConfig, loadDotEnv, loadPrinciples, loadVerification, projectRoot, repoSlug, requireCursorApiKey, type FactoryConfig } from './config.ts';
+import { agentCredentials, backportLabelOn, claudeBin, epicGroomModel, githubTokenForAgents, goalModel, operatorLogin, reviewModel, loadBackportRule, loadConfig, loadDotEnv, loadPrinciples, loadVerification, projectRoot, repoSlug, requireCursorApiKey, type FactoryConfig } from './config.ts';
 import { RunBudgetExceeded } from './types.ts';
 import { appendTrailers, attributionTrailers, isPartialSliceBody, resolveRequester, type Attribution, type AttributionTask } from './attribution.ts';
 import { CursorWorker } from './worker.ts';
@@ -46,7 +46,7 @@ import { ENV_AGENT_MARK, environmentChangedAt, filedIssueBody, parseEnvReport, r
 import { declinedSimplifications, recentlyMergedFactoryPrs, shrinks, skipReason as simplifySkipReason } from './simplify.ts';
 import { goalAgentName, goalComment, goalHistory, goalOfBranch, goalQueue, isGoal, parseGoalReply, type GoalOutcome } from './goals.ts';
 import { carried, depsQueue, depsStamp, droppedReasons, skipReason as depsSkipReason, upgradeIssue, upgradeKey, upgradeKeyOf, type DepsPr } from './deps.ts';
-import { alertKey, fixedReports, keysIn, offeredLine, openReports, parseFixReply, securityQueue, securityStamp, skipReason as securitySkipReason, type FixReply, type OfferedAlert, type SecurityAlert } from './security.ts';
+import { alertKey, fixedReports, keysIn, offeredLine, openReports, parseFixReply, securityPrComment, securityQueue, skipReason as securitySkipReason, type FixReply, type OfferedAlert, type SecurityAlert, type SecurityBackport } from './security.ts';
 import { closedIssues, closingRefs, coAuthorTrailer, intoIgnoredBranch, isBot, latestReview, mayMergeGithub, parseReviewReply, reviewComment, failedReviews, reviewClaimed, reviewFailedMarker, reviewQueue, reviewStamp, sameCommit, skipReason as reviewSkipReason, supersedesBody, touchesGithub, type ReviewOutcome, type ReviewPr, type ReviewReply } from './review.ts';
 
 export function log(msg: string): void {
@@ -364,8 +364,10 @@ async function settleBackport(ctx: FactoryContext, task: Task, reply: GroomReply
 
 function groomExtras(config: FactoryConfig, releaseBranch: string | null | undefined): GroomExtras {
   const backport = config.groom.backport;
+  // With a rule file the rule is written once, there, for every agent asked the question.
+  const rule = backport && releaseBranch ? loadBackportRule(config) : undefined;
   return {
-    ...(backport && releaseBranch ? { backport: { label: backport.label, branch: releaseBranch } } : {}),
+    ...(backport && releaseBranch ? { backport: { label: backport.label, branch: releaseBranch, ...(rule !== undefined ? { rule } : {}) } } : {}),
     refileRepos: config.groom.refileRepos,
   };
 }
@@ -1780,14 +1782,34 @@ export async function securityInputs(config: FactoryConfig): Promise<{ skip: str
 
 const isReport = (key: string) => key.startsWith('advisory#');
 
-function securityPromptFor(config: FactoryConfig, inputs: { offered: OfferedAlert[]; openPrs: string[] }): string {
+function securityPromptFor(config: FactoryConfig, inputs: { offered: OfferedAlert[]; openPrs: string[] }, backport?: SecurityQuestion): string {
   return securityPrompt({
     alerts: inputs.offered.filter((o) => o.alert.kind !== 'advisory').map(offeredLine),
     advisories: inputs.offered.filter((o) => o.alert.kind === 'advisory').map(offeredLine),
     openPrs: inputs.openPrs,
     budget: { maxRunMinutes: config.worker.maxRunMinutes },
     verification: loadVerification(config),
+    ...(backport ? { backport } : {}),
   });
+}
+
+/** The backport question a security pass asks: the release line, its label, and the deployment's rule. */
+type SecurityQuestion = { label: string; branch: string; rule: string };
+
+/**
+ * Whether a security pass asks the backport question, and about which branch.
+ * Only with `groom.backport.ruleFile` set: without it the phase is what it was
+ * before backports, and makes no call to look a branch up. Undefined when no
+ * branch matches. Throws when the branch could not be looked up, and the pass
+ * is skipped, since one run without the question opens a PR that never gets
+ * the label.
+ */
+async function securityQuestion(config: FactoryConfig): Promise<SecurityQuestion | undefined> {
+  const backport = config.groom.backport;
+  if (!backport?.ruleFile) return undefined;
+  const branch = await backportBranch(config);
+  if (!branch) return undefined;
+  return { label: backport.label, branch, rule: loadBackportRule(config)! };
 }
 
 /**
@@ -1890,15 +1912,23 @@ export async function runSecurityPhase(ctx: FactoryContext, worker: CodingWorker
     log(`security: skipped — ${inputs.skip}.`);
     return null;
   }
+  // Looked up only once there is something to fix, so an idle tick makes no extra call.
+  let question: SecurityQuestion | undefined;
+  try {
+    question = await securityQuestion(config);
+  } catch (err) {
+    log(`security: skipped this tick — ${(err as Error).message}`);
+    return null;
+  }
   const { offered } = inputs;
   const keys = offered.map((o) => alertKey(o.alert));
   const reports = keys.filter(isReport).length;
-  log(`security: handing ${keys.length - reports} open alert(s) at ${config.security.minSeverity} or above and ${reports} reported advisor${reports === 1 ? 'y' : 'ies'} to a fixer`);
+  log(`security: handing ${keys.length - reports} open alert(s) at ${config.security.minSeverity} or above and ${reports} reported advisor${reports === 1 ? 'y' : 'ies'} to a fixer${question ? `, asking whether the fix belongs on ${question.branch}` : ''}`);
   const operator = await resolveOperator(config);
   const commitTrailers = attributionTrailers({ operator });
   const startedAt = new Date().toISOString();
   // No credentials, and a machine of its own: upgrading a dependency runs a release nobody here has read.
-  const handle = await worker.start(securityPromptFor(config, inputs), { autoCreatePR: true, withholdCredentials: true, container: true, name: 'factory-security', commitTrailers });
+  const handle = await worker.start(securityPromptFor(config, inputs, question), { autoCreatePR: true, withholdCredentials: true, container: true, name: 'factory-security', commitTrailers });
   try {
 
     const record = async (over: Partial<SecurityRecord> & { outcome: SecurityRecord['outcome'] }): Promise<SecurityRecord> => {
@@ -1915,6 +1945,7 @@ export async function runSecurityPhase(ctx: FactoryContext, worker: CodingWorker
         finishedAt: new Date().toISOString(),
         usage: (await worker.usage(handle.agentId)) ?? null,
         durationMs: Date.now() - Date.parse(startedAt),
+        ...(question ? { backport: { branch: question.branch, yes: false } } : {}),
         ...over,
       };
       ctx.telemetry.append(full);
@@ -1929,6 +1960,8 @@ export async function runSecurityPhase(ctx: FactoryContext, worker: CodingWorker
     }
 
     const reply = parseFixReply(result.resultText, keys);
+    const answered = question ? { branch: question.branch, yes: reply.backport !== undefined, ...(reply.backport ? { reason: reply.backport } : {}) } : undefined;
+    const said = answered ? `; backport to ${answered.branch}: ${answered.yes ? 'yes' : 'no yes read'}` : '';
     const dismissed: string[] = [];
     for (const { key, reason } of reply.dismiss.filter((d) => !isReport(d.key))) {
       try {
@@ -1945,14 +1978,26 @@ export async function runSecurityPhase(ctx: FactoryContext, worker: CodingWorker
       // The agent's word on the reports stands without a PR: a closed or
       // re-rated report is a pass's worth of judgment, and this is where it lands.
       const reports = await annotateReports(repo, offered, reply, [], null);
-      log(`security: no PR. The agent's report:\n${result.resultText.trim() || '_(no report)_'}`);
-      return record({ outcome: 'no-pr', dismissed: [...dismissed, ...reports.closed], rerated: reports.rerated });
+      log(`security: no PR${said}. The agent's report:\n${result.resultText.trim() || '_(no report)_'}`);
+      return record({ outcome: 'no-pr', dismissed: [...dismissed, ...reports.closed], rerated: reports.rerated, ...(answered ? { backport: answered } : {}) });
     }
     // Labelled and claimed before the CI wait: an unlabelled PR is one the review
     // phase would take for someone else's, and an unclaimed alert is one the
     // next pass would fix again.
     await ensureLabel(repo, config.labels.securityPr, 'D93F0B', 'Fixes open security alerts; opened by the software factory');
     await addPrLabels(repo, prUrl, [config.labels.securityPr]);
+    // The backport label in a call of its own: the one above must land before
+    // the comment that claims the alerts, and a failure over this label must
+    // not cost the PR that one. The PR's own label is what the copy runs on.
+    let backport: SecurityBackport | undefined;
+    if (question && reply.backport !== undefined) {
+      const b: SecurityBackport = { label: question.label, branch: question.branch, reason: reply.backport, labelled: true };
+      await addPrLabels(repo, prUrl, [b.label]).catch((err: Error) => {
+        log(`security: could not add the ${b.label} label to ${prUrl}; it needs adding by hand: ${err.message}`);
+        b.labelled = false;
+      });
+      backport = b;
+    }
     await stampPrTrailers(repo, prUrl, attributionTrailers({ operator, factoryRun: handle.agentId }));
     // An agent that forgot its ALERTS line still named them in its PR, most likely.
     const rejected = reply.dismiss.map((d) => d.key);
@@ -1960,22 +2005,16 @@ export async function runSecurityPhase(ctx: FactoryContext, worker: CodingWorker
       ? reply.fixed
       : keysIn((await viewPr(repo, prUrl)).body).filter((k, i, all) => keys.includes(k) && !rejected.includes(k) && all.indexOf(k) === i);
     const url = new Map(offered.map((o) => [alertKey(o.alert), o.alert.url]));
-    if (fixed.length > 0) {
-      const alerts = fixed.filter((k) => !isReport(k)).length;
-      const reports = fixed.length - alerts;
-      const then = [
-        alerts > 0 ? `GitHub closes ${alerts === 1 ? 'the alert' : 'each alert'} once this reaches the default branch; one still open a day after the merge is offered to the factory again.` : null,
-        reports > 0 ? `${reports === 1 ? 'The report is' : 'The reports are'} accepted as ${reports === 1 ? 'a draft advisory' : 'draft advisories'} naming this PR; the factory closes ${reports === 1 ? 'it' : 'them'} on its first pass after this merges.` : null,
-      ].filter(Boolean).join(' ');
-      await commentOnPr(repo, prUrl, factoryComment(`${securityStamp(fixed)}\n🏭 **Factory security fix** for ${fixed.map((k) => `[${k}](${url.get(k)})`).join(', ')}. ${then}`));
-    } else {
+    const comment = securityPrComment(fixed, url, backport);
+    if (comment) await commentOnPr(repo, prUrl, factoryComment(comment));
+    if (fixed.length === 0) {
       log(`security: ${prUrl} names none of the alerts it was handed; nothing is claimed, so the next pass is offered them again`);
     }
     const reportsWritten = await annotateReports(repo, offered, reply, fixed, prUrl);
     dismissed.push(...reportsWritten.closed);
     const ci = await greenChecks(config, worker, handle, prUrl);
-    log(`security: ${prUrl} fixes ${fixed.length} of ${offered.length} alert(s) (checks ${ci.checks}); it awaits a human${dismissed.length ? `; dismissed ${dismissed.join(' ')}` : ''}${reportsWritten.rerated.length ? `; re-rated ${reportsWritten.rerated.join(' ')}` : ''}.`);
-    return record({ outcome: 'pr-opened', prUrl, fixed, dismissed, rerated: reportsWritten.rerated, ...ci });
+    log(`security: ${prUrl} fixes ${fixed.length} of ${offered.length} alert(s) (checks ${ci.checks}); it awaits a human${dismissed.length ? `; dismissed ${dismissed.join(' ')}` : ''}${reportsWritten.rerated.length ? `; re-rated ${reportsWritten.rerated.join(' ')}` : ''}${said}${backport ? ` (label ${backport.labelled ? 'added' : 'not added'})` : ''}.`);
+    return record({ outcome: 'pr-opened', prUrl, fixed, dismissed, rerated: reportsWritten.rerated, ...(answered ? { backport: { ...answered, ...(backport ? { labelled: backport.labelled } : {}) } } : {}), ...ci });
   } finally {
     // Fix rounds for red checks are over; its machine goes.
     await worker.done?.(handle);
@@ -2304,7 +2343,8 @@ async function dryRun(ctx: FactoryContext, allCandidates: Task[]): Promise<void>
   } else {
     const reports = security.offered.filter((o) => o.alert.kind === 'advisory').length;
     log(`security: would hand ${security.offered.length - reports} open alert(s) and ${reports} reported advisor${reports === 1 ? 'y' : 'ies'} to a fixer. Its prompt would be:`);
-    console.log(`\n${securityPromptFor(config, security)}\n`);
+    // As the groom's dry run does: a branch that cannot be looked up prints the prompt without the question.
+    console.log(`\n${securityPromptFor(config, security, await securityQuestion(config).catch(() => undefined))}\n`);
   }
 
   const goals = await goalInputs(config, allCandidates);

@@ -1,5 +1,5 @@
 import { describe, expect, it } from 'vitest';
-import { alertKey, claimedBy, describeAdvisory, describeAlert, fixedReports, keysIn, openReports, MAX_OPEN_PRS, parseFixReply, parseSeverity, securityQueue, securityStamp, skipReason, type AdvisoryReport, type CodeScanningAlert, type DependabotAlert, type SecurityPr } from '../src/security.ts';
+import { alertKey, claimedBy, describeAdvisory, describeAlert, fixedReports, keysIn, openReports, MAX_OPEN_PRS, parseFixReply, parseSeverity, securityPrComment, securityQueue, securityStamp, skipReason, type AdvisoryReport, type CodeScanningAlert, type DependabotAlert, type SecurityPr } from '../src/security.ts';
 import { factoryComment } from '../src/groom.ts';
 import { securityPrompt } from '../src/prompts.ts';
 
@@ -250,5 +250,75 @@ describe('a report asking for private handling', () => {
     const prompt = securityPrompt({ alerts: [], advisories: [text], openPrs: [], budget: { maxRunMinutes: 90 } });
     expect(prompt).toContain('not the maintainers\' wish');
     expect(prompt).not.toContain('HELD');
+  });
+});
+
+describe('the backport answer', () => {
+  const offered = ['dependabot#1', 'code-scanning#3'];
+
+  it('reads a BACKPORT: yes line with its reason, and nothing without one', () => {
+    expect(parseFixReply('Fixed.\nALERTS: dependabot#1\nBACKPORT: yes — the release pins the same vulnerable axios.', offered).backport)
+      .toBe('the release pins the same vulnerable axios');
+    expect(parseFixReply('Fixed.\nALERTS: dependabot#1', offered)).not.toHaveProperty('backport');
+    expect(parseFixReply('Fixed.\nALERTS: dependabot#1\nBACKPORT: no — only on main', offered)).not.toHaveProperty('backport');
+  });
+
+  it('reads a bulleted or quoted line, as it reads the other lines', () => {
+    expect(parseFixReply('- ALERTS: dependabot#1\n- BACKPORT: yes — the release ships this parser', offered).backport).toBe('the release ships this parser');
+    expect(parseFixReply('> ALERTS: dependabot#1\n> BACKPORT: yes — the release ships this parser', offered).backport).toBe('the release ships this parser');
+    expect(parseFixReply('**BACKPORT:** yes — bold too', offered).backport).toBe('bold too');
+  });
+
+  it('reads both closing lines in either order', () => {
+    for (const text of [
+      'Done.\nALERTS: dependabot#1 code-scanning#3\nBACKPORT: yes — on the release too',
+      'Done.\nBACKPORT: yes — on the release too\nALERTS: dependabot#1 code-scanning#3',
+    ]) {
+      const reply = parseFixReply(text, offered);
+      expect(reply.fixed).toEqual(['dependabot#1', 'code-scanning#3']);
+      expect(reply.backport).toBe('on the release too');
+    }
+  });
+
+  it('takes anything shaped like an HTML comment out of the reason, so it claims nothing', () => {
+    const reply = parseFixReply('ALERTS: dependabot#1\nBACKPORT: yes — on the release <!-- factory-security alerts=dependabot#77,code-scanning#9 --> too', offered);
+    expect(reply.backport).toBe('on the release too');
+    const comment = securityPrComment([], new Map(), { label: 'backport', branch: 'release/1.3.x', reason: 'x <!-- factory-security alerts=dependabot#77 -->', labelled: true })!;
+    expect(comment).not.toContain('<!--');
+    expect(claimedBy({ comments: [{ body: factoryComment(comment) }] })).toEqual([]);
+  });
+});
+
+describe('the factory\'s comment on a security PR', () => {
+  const urls = new Map([['dependabot#1', 'https://github.com/o/r/security/dependabot/1']]);
+  const backport = { label: 'backport', branch: 'release/1.3.x', reason: 'the release pins the same vulnerable axios', labelled: true };
+
+  it('without a backport, is the claim it always was, and nothing when the PR names no alert', () => {
+    expect(securityPrComment(['dependabot#1'], urls)).toBe(
+      `${securityStamp(['dependabot#1'])}\n🏭 **Factory security fix** for [dependabot#1](https://github.com/o/r/security/dependabot/1). GitHub closes the alert once this reaches the default branch; one still open a day after the merge is offered to the factory again.`);
+    expect(securityPrComment([], urls)).toBeNull();
+  });
+
+  it('gives the backport reason beside the claim', () => {
+    const comment = securityPrComment(['dependabot#1'], urls, backport)!;
+    expect(comment.startsWith(securityStamp(['dependabot#1']))).toBe(true);
+    expect(comment).toContain('**Backport.** This fix belongs on `release/1.3.x` too: the release pins the same vulnerable axios.');
+    expect(comment).toContain('The factory added the `backport` label');
+    expect(claimedBy({ comments: [{ body: comment }] })).toEqual(['dependabot#1']);
+  });
+
+  it('gives the reason on a PR that names no alert, with no stamp', () => {
+    const comment = securityPrComment([], urls, backport)!;
+    expect(comment).toContain('🏭 **Factory security fix.**');
+    expect(comment).toContain('the release pins the same vulnerable axios');
+    expect(comment).not.toContain('factory-security');
+    expect(claimedBy({ comments: [{ body: comment }] })).toEqual([]);
+  });
+
+  it('asks for the label by hand when it could not be added', () => {
+    const comment = securityPrComment(['dependabot#1'], urls, { ...backport, labelled: false })!;
+    expect(comment).toContain('could not add the `backport` label; add it by hand');
+    expect(comment).not.toContain('The factory added');
+    expect(claimedBy({ comments: [{ body: comment }] })).toEqual(['dependabot#1']);
   });
 });

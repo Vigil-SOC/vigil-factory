@@ -343,6 +343,13 @@ export interface DepsRecord extends AgentPass {
  * factory dismissed and the reports it closed as false positives on its word,
  * `rerated` the reports whose severity it set to the agent's (`advisory#… high→low`).
  * `no-pr`: it fixed nothing.
+ *
+ * `backport` is there only when the agent was asked whether the fix belongs on
+ * the release line (`groom.backport.ruleFile` set and `branch` matched): a PR
+ * without the label reads the same whether the agent said no, its line went
+ * unread, or nobody asked, and this tells them apart. `yes` is whether a
+ * `BACKPORT: yes` line was read, `reason` the agent's, `labelled` whether the
+ * label went on its PR (absent when there was no PR to label).
  */
 export interface SecurityRecord extends AgentPass {
   type: 'security';
@@ -350,6 +357,7 @@ export interface SecurityRecord extends AgentPass {
   fixed: string[];
   dismissed: string[];
   rerated?: string[];
+  backport?: { branch: string; yes: boolean; reason?: string; labelled?: boolean };
   outcome: 'pr-opened' | 'no-pr' | 'failed';
   prUrl: string | null;
   fixRounds?: number;

@@ -244,7 +244,8 @@ export class FactoryState {
    * again. The rest are labelled and readied as their pipeline would have
    * done, and the babysitter merges them like any factory PR — but for a goal
    * pass's, which is reviewed first (goals.ts). A security PR's claim is taken
-   * from the alerts its own description names.
+   * from the alerts its own description names; its backport label, which only
+   * the agent's lost reply could have earned, is left to a person.
    */
   private async adoptPhaseOrphans(open: Awaited<ReturnType<typeof listOpenPrs>>, factoryLabels: string[], log: (msg: string) => void): Promise<void> {
     const { labels } = this.config;
@@ -267,7 +268,13 @@ export class FactoryState {
         await addPrLabels(this.repo, pr.url, [label[phase]]);
         await markPrReady(this.repo, pr.url);
         const alerts = phase === 'security' ? [...new Set(keysIn(pr.body))] : [];
-        await commentOnPr(this.repo, pr.url, factoryComment(`${alerts.length ? `${securityStamp(alerts)}\n` : ''}🏭 The ${phase} pipeline that opened this died before it took it up, so the factory adopted it as it stands: nobody watched its CI.`));
+        // The agent's answer to the backport question died with its pipeline.
+        // No branch is looked up here, so this is said whether or not one matches.
+        const backport = this.config.groom.backport;
+        const unanswered = phase === 'security' && backport?.ruleFile
+          ? ` Its agent's answer to the backport question went with it, so if the fix belongs on a release line, add the \`${backport.label}\` label by hand.`
+          : '';
+        await commentOnPr(this.repo, pr.url, factoryComment(`${alerts.length ? `${securityStamp(alerts)}\n` : ''}🏭 The ${phase} pipeline that opened this died before it took it up, so the factory adopted it as it stands: nobody watched its CI.${unanswered}`));
         log(`adopted orphaned ${pr.url} for the ${phase} phase: its pipeline died before labelling it`);
       } catch (err) {
         log(`could not adopt orphaned ${pr.url}: ${(err as Error).message}`);

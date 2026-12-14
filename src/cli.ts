@@ -3,7 +3,7 @@
 // for humans operating the factory.
 
 import { admissible, buildContext, buildWorker, candidateTasks, depsInputs, environmentInputs, goalInputs, implementIssues, log, openSet, reviewInputs, runEnvironmentPhase, runDepsPhase, runGoalPhase, runGroomPhase, runReviewPhase, runSecurityPhase, runSelector, runSimplifyPhase, selectorCandidates, securityInputs, simplifySkip, tick } from './controller.ts';
-import { loadConfig, loadDotEnv, loadPrinciples, loadVerification, projectRoot, repoSlug } from './config.ts';
+import { loadBackportRule, loadConfig, loadDotEnv, loadPrinciples, loadVerification, projectRoot, repoSlug } from './config.ts';
 import { isEpic, isGroomed, needsGroom, verdict } from './groom.ts';
 import { acceptsIssues, configureGitHub, defaultBranchHead, freshGitHubToken, hasLabel } from './github.ts';
 import type { CodingWorker, CurrentRun } from './types.ts';
@@ -45,10 +45,10 @@ Usage:
                                        the capacity gate and without a groom: naming an issue is the verdict that it is
                                        one PR, and the attempt tests it as it would a groom's. Skips any already claimed,
                                        so re-running resumes.
-  npm run factory -- check             Check this deployment's policy: factory.config.json parses, the principles and
-                                       verification files it names exist, each repo in groom.refileRepos is reachable, and the
-                                       target has groom.backport's label (the only steps that touch GitHub). What a
-                                       deployment's CI runs.
+  npm run factory -- check             Check this deployment's policy: factory.config.json parses, the principles,
+                                       verification and backport rule files it names exist and the rule is not empty,
+                                       each repo in groom.refileRepos is reachable, and the target has groom.backport's
+                                       label (the only steps that touch GitHub). What a deployment's CI runs.
   npm run factory -- status            Show grooming progress, capacity, in-flight jobs, pending PRs, and recent telemetry.
   npm run factory -- token             Print a fresh GitHub App installation token (or GH_TOKEN) to stdout for shell scripts.
   npm run factory -- abort [--issue N] Abandon stuck local pipelines — all of them, or just issue N's
@@ -69,6 +69,7 @@ async function check(): Promise<void> {
   configureGitHub({ repo: repoSlug(config), appSlug: config.identity.app });
   loadPrinciples(config);
   loadVerification(config);
+  loadBackportRule(config);
   // Reading the repo is as far as this can tell without filing an issue: a
   // token that reads it but may not write issues there still passes.
   for (const repo of config.groom.refileRepos) {
@@ -88,7 +89,8 @@ async function check(): Promise<void> {
     if (!ok) throw new Error(`groom.backport: ${target} has no ${backport.label} label`);
   }
   const verify = config.verify.file ? `, verification in ${config.verify.file}` : '';
-  console.log(`ok: ${projectRoot} builds ${repoSlug(config)} on the ${config.worker.kind} worker, principles in ${config.groom.principlesFile}${verify}`);
+  const rule = config.groom.backport?.ruleFile ? `, backport rule in ${config.groom.backport.ruleFile}` : '';
+  console.log(`ok: ${projectRoot} builds ${repoSlug(config)} on the ${config.worker.kind} worker, principles in ${config.groom.principlesFile}${verify}${rule}`);
 }
 
 async function groom(opts: { limit?: number; force?: boolean }): Promise<void> {

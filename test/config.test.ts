@@ -2,7 +2,7 @@ import { mkdtempSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { resolve } from 'node:path';
 import { describe, expect, it } from 'vitest';
-import { agentCredentials, epicGroomModel, goalModel, loadConfig, loadVerification, operatorLogin, reviewModel } from '../src/config.ts';
+import { agentCredentials, epicGroomModel, goalModel, loadBackportRule, loadConfig, loadVerification, operatorLogin, reviewModel } from '../src/config.ts';
 
 function configDir(worker: Record<string, unknown>, groom: Record<string, unknown> = {}, rest: Record<string, unknown> = {}): string {
   const dir = mkdtempSync(resolve(tmpdir(), 'factory-config-'));
@@ -235,6 +235,41 @@ describe('release line and refile settings', () => {
     expect(() => loadConfig(configDir({}, { backport: { label: '', branch: 'release/*' } }))).toThrow(/groom.backport/);
     expect(() => loadConfig(configDir({}, { refileRepos: ['private'] }))).toThrow(/groom.refileRepos/);
     expect(() => loadConfig(configDir({}, { refileRepos: ['https://github.com/o/private'] }))).toThrow(/groom.refileRepos/);
+  });
+});
+
+describe('the backport rule file', () => {
+  const backport = { label: 'backport', branch: 'release/*' };
+
+  it('is optional: without one there is no rule to load', () => {
+    const dir = configDir({}, { backport });
+    const config = loadConfig(dir);
+    expect(config.groom.backport?.ruleFile).toBeUndefined();
+    expect(loadBackportRule(config, dir)).toBeUndefined();
+    const off = configDir({});
+    expect(loadBackportRule(loadConfig(off), off)).toBeUndefined();
+  });
+
+  it('loads, trimmed, from the deployment\'s root', () => {
+    const dir = configDir({}, { backport: { ...backport, ruleFile: 'backport-rule.md' } });
+    writeFileSync(resolve(dir, 'backport-rule.md'), '\nA fix goes there when it fixes a crash.\n\n');
+    const config = loadConfig(dir);
+    expect(config.groom.backport?.ruleFile).toBe('backport-rule.md');
+    expect(loadBackportRule(config, dir)).toBe('A fix goes there when it fixes a crash.');
+  });
+
+  it('is refused when the setting is empty', () => {
+    expect(() => loadConfig(configDir({}, { backport: { ...backport, ruleFile: '' } }))).toThrow(/groom.backport.ruleFile/);
+    expect(() => loadConfig(configDir({}, { backport: { ...backport, ruleFile: '  ' } }))).toThrow(/groom.backport.ruleFile/);
+    expect(() => loadConfig(configDir({}, { backport: { ...backport, ruleFile: 7 } }))).toThrow(/groom.backport.ruleFile/);
+  });
+
+  it('refuses a file that is missing and one that is empty', () => {
+    const dir = configDir({}, { backport: { ...backport, ruleFile: 'backport-rule.md' } });
+    const config = loadConfig(dir);
+    expect(() => loadBackportRule(config, dir)).toThrow(/groom.backport.ruleFile not found/);
+    writeFileSync(resolve(dir, 'backport-rule.md'), '  \n\n');
+    expect(() => loadBackportRule(config, dir)).toThrow(/groom.backport.ruleFile is empty/);
   });
 });
 

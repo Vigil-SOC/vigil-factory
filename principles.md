@@ -158,12 +158,8 @@ Reach for the shared standard before the custom integration.
 
 ## What goes to the release line
 
-Vigil keeps a release branch that takes copies of fixes after they merge on the
-default branch. A fix goes there when it fixes a security problem, a crash, lost
-or corrupted data, or something serious with no workaround, and it needs no
-database change. New features, cleanup, and anything with a migration wait for
-the next minor release. A bug in code the release branch does not have is never
-a backport.
+The rule is kept in `backport-rule.md`, and the factory hands it to the agents
+that need it.
 
 ## Applying this to an issue
 

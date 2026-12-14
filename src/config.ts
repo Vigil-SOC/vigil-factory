@@ -126,10 +126,18 @@ export interface FactoryConfig {
     /** A release line that takes copies of fixes after they merge. With this
      *  set and a branch matching `branch` (a glob, such as `release/*`) in the
      *  target repo, grooming a bug also asks whether the bug is in that
-     *  branch's code and meets the principles' backport rule; if so the
+     *  branch's code and meets the deployment's backport rule; if so the
      *  factory puts `label` on the issue and on the PR that fixes it. The
-     *  copy itself is the target repo's own automation. Absent by default. */
-    backport?: { label: string; branch: string };
+     *  copy itself is the target repo's own automation. Absent by default.
+     *
+     *  `ruleFile` is the path, from the deployment's root, of a file holding
+     *  that rule. Without it the groomer reads the rule in the principles and
+     *  the security phase asks nothing. With it, grooming reads the rule from
+     *  the file instead, and the security fixer is asked the same question
+     *  about each PR it opens and handed the rule — the rule alone, never the
+     *  principles, which are product direction it has no use for. A yes puts
+     *  `label` on the security PR. */
+    backport?: { label: string; branch: string; ruleFile?: string };
     /** Repos (`owner/repo`) the principles send some issues to. A close
      *  verdict naming one files a copy of the issue there before the original
      *  closes; any other repo is ignored. Empty by default: a close only
@@ -336,6 +344,9 @@ export function loadConfig(root: string = projectRoot): FactoryConfig {
   if (backport !== undefined && !(typeof backport?.label === 'string' && backport.label.trim() && typeof backport.branch === 'string' && backport.branch.trim())) {
     throw new Error(`groom.backport needs a label and a branch glob, got ${JSON.stringify(backport)}`);
   }
+  if (backport?.ruleFile !== undefined && !(typeof backport.ruleFile === 'string' && backport.ruleFile.trim())) {
+    throw new Error(`groom.backport.ruleFile must name a file, got ${JSON.stringify(backport.ruleFile)}`);
+  }
   config.groom.refileRepos ??= [];
   if (!Array.isArray(config.groom.refileRepos)) {
     throw new Error(`groom.refileRepos needs a list of owner/repo, got ${JSON.stringify(config.groom.refileRepos)}`);
@@ -445,6 +456,21 @@ export function loadVerification(config: FactoryConfig, root: string = projectRo
     throw new Error(`verify.file not found: ${path}`);
   }
   return { keepTests: config.tests.keep, live: readFileSync(path, 'utf8').trim() };
+}
+
+/** The deployment's backport rule, when `groom.backport.ruleFile` names one.
+ *  An empty file is refused like a missing one: the question would be asked
+ *  against no rule at all. */
+export function loadBackportRule(config: FactoryConfig, root: string = projectRoot): string | undefined {
+  const file = config.groom.backport?.ruleFile;
+  if (file === undefined) return undefined;
+  const path = resolve(root, file);
+  if (!existsSync(path)) {
+    throw new Error(`groom.backport.ruleFile not found: ${path}`);
+  }
+  const rule = readFileSync(path, 'utf8').trim();
+  if (!rule) throw new Error(`groom.backport.ruleFile is empty: ${path}`);
+  return rule;
 }
 
 export function repoSlug(config: FactoryConfig): string {
