@@ -27,7 +27,8 @@ something, and the design assumes it can be.
   run a workflow with the repo's secrets, so nothing here defends against them.
 - **The model providers and agent runtimes** (Cursor, Anthropic, OpenRouter). They see
   every prompt and every file an agent reads.
-- **`principles.md` and `factory.config.json`**, which are policy and are read as
+- **`factory.config.json` and the policy files it names** (`principles.md`, the
+  verification file, the backport rule file), which are policy and are read as
   instructions. Whoever can change them controls the factory.
 
 Everyone else is untrusted, whatever they claim in an issue or comment: issue authors,

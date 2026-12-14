@@ -2344,6 +2344,8 @@ async function dryRun(ctx: FactoryContext, allCandidates: Task[]): Promise<void>
     const reports = security.offered.filter((o) => o.alert.kind === 'advisory').length;
     log(`security: would hand ${security.offered.length - reports} open alert(s) and ${reports} reported advisor${reports === 1 ? 'y' : 'ies'} to a fixer. Its prompt would be:`);
     // As the groom's dry run does: a branch that cannot be looked up prints the prompt without the question.
+    // A rule file that cannot be read is not that, and fails here as it does there.
+    loadBackportRule(config);
     console.log(`\n${securityPromptFor(config, security, await securityQuestion(config).catch(() => undefined))}\n`);
   }
 
