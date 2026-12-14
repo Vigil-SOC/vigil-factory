@@ -287,6 +287,17 @@ describe('the backport answer', () => {
     expect(comment).not.toContain('<!--');
     expect(claimedBy({ comments: [{ body: factoryComment(comment) }] })).toEqual([]);
   });
+
+  it('leaves no stamp behind when the comments in the reason are nested', () => {
+    const stamp = 'factory-security alerts=dependabot#77 -->';
+    for (const nested of [`<!-<!-- x -->- ${stamp}`, `<!-<!-<!-- x -->- x -->- ${stamp}`, `<!-<!-<!-<!-- x -->- x -->- x -->- ${stamp}`]) {
+      const reply = parseFixReply(`ALERTS: dependabot#1\nBACKPORT: yes — needed ${nested}`, offered);
+      expect(reply.backport).toBe('needed');
+      const comment = securityPrComment([], new Map(), { label: 'backport', branch: 'release/1.3.x', reason: `needed ${nested}`, labelled: true })!;
+      expect(comment).not.toContain('<!--');
+      expect(claimedBy({ comments: [{ body: factoryComment(comment) }] })).toEqual([]);
+    }
+  });
 });
 
 describe('the factory\'s comment on a security PR', () => {

@@ -330,9 +330,17 @@ export interface FixReply {
  * Anything shaped like an HTML comment, taken out. The agent's backport reason
  * goes onto the PR, where `claimedBy` reads a stamp in any comment as a claim,
  * and the agent that wrote it has read reports written by outsiders.
+ *
+ * Taken out until none is left: one pass over `<!-<!-- x -->- … -->` removes
+ * the inner comment and leaves the outer one whole.
  */
 export function withoutHtmlComments(text: string): string {
-  return text.replace(/<!--[\s\S]*?(?:-->|$)/g, '').replace(/\s+/g, ' ').trim();
+  let out = text;
+  for (let before = ''; before !== out;) {
+    before = out;
+    out = out.replace(/<!--[\s\S]*?(?:-->|$)/g, '');
+  }
+  return out.replace(/\s+/g, ' ').trim();
 }
 
 /**
