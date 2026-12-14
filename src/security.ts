@@ -140,6 +140,9 @@ export function alertKey(a: Pick<DependabotAlert | CodeScanningAlert, 'kind' | '
   return a.kind === 'advisory' ? `advisory#${a.ghsa}` : `${a.kind}#${a.number}`;
 }
 
+/** Whether a key names a privately reported advisory, not an alert. */
+export const isReport = (key: string): boolean => key.startsWith('advisory#');
+
 const KEY_RE = /\b(?:(dependabot|code-scanning)#(\d+)|(advisory)#(GHSA-[a-z0-9]{4}-[a-z0-9]{4}-[a-z0-9]{4}))\b/gi;
 export const keysIn = (text: string): string[] => [...text.matchAll(KEY_RE)]
   .map((k) => k[1] ? `${k[1].toLowerCase()}#${k[2]}` : `advisory#GHSA-${k[4]!.slice(5).toLowerCase()}`);
@@ -392,7 +395,7 @@ export interface SecurityBackport {
 export function securityPrComment(fixed: string[], urls: Map<string, string>, backport?: SecurityBackport): string | null {
   const parts: string[] = [];
   if (fixed.length > 0) {
-    const alerts = fixed.filter((k) => !k.startsWith('advisory#')).length;
+    const alerts = fixed.filter((k) => !isReport(k)).length;
     const reports = fixed.length - alerts;
     const then = [
       alerts > 0 ? `GitHub closes ${alerts === 1 ? 'the alert' : 'each alert'} once this reaches the default branch; one still open a day after the merge is offered to the factory again.` : null,

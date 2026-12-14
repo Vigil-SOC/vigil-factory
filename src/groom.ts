@@ -784,8 +784,8 @@ export function parseGroomReply(text: string): GroomReply | null {
   const children = parseDraftBlocks(text, 'child').drafts;
   const close = [...new Set([...text.matchAll(CLOSE_RE)].map((m) => Number(m[1])))];
   const waiting = [...new Set([...text.matchAll(WAITING_RE)].map((m) => Number(m[1])))];
-  const backportLine = backportReason(text);
-  const backport = backportLine !== undefined && verdict === 'groomed' ? backportLine : undefined;
+  const reason = backportReason(text);
+  const backport = reason !== undefined && verdict === 'groomed' ? reason : undefined;
   // "REFILE: n/a" has the shape of owner/repo, but it answers none.
   const refileLine = [...text.matchAll(REFILE_RE)].filter((m) => !REFILE_NONE_RE.test(m[0].trim())).at(-1)?.[1];
   const refile = refileLine && verdict === 'close' ? refileLine : undefined;

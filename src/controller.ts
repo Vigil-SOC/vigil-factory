@@ -39,14 +39,14 @@ import { GitHubIssueSource } from './workSource.ts';
 import { FactoryState, ownPrs } from './state.ts';
 import { Telemetry } from './telemetry.ts';
 import { filterAssigned, filterClaimed, filterDrafts, filterEpics, parseSelection, type Selection } from './selector.ts';
-import { BOOT_CHECK_PROMPT, depsPrompt, environmentPrompt, fixChecksPrompt, forkFixChecksPrompt, missingChecksPrompt, resolveConflictsPrompt, goalPrompt, groomEpicPrompt, groomPrompt, implementPrompt, type GroomExtras, trackEpicPrompt, reviewPrompt, securityPrompt, selectPrompt, simplifyPrompt } from './prompts.ts';
+import { BOOT_CHECK_PROMPT, depsPrompt, environmentPrompt, fixChecksPrompt, forkFixChecksPrompt, missingChecksPrompt, resolveConflictsPrompt, goalPrompt, groomEpicPrompt, groomPrompt, implementPrompt, type GroomExtras, trackEpicPrompt, reviewPrompt, securityPrompt, selectPrompt, simplifyPrompt, type BackportQuestion } from './prompts.ts';
 import { factoryComment, isFactoryComment, groomState, isBlocker, isEpic, isGroomed, needsGroom, queueOrder, openChildren, openIssues, listedRepoIn, parseGroomReply, readRefiled, lastBackportMark, settlesDirection, stampExtrasFor, unaccountedBlockers, verdict, type GroomLabels, type GroomReply, type OpenIssues, type StampExtras } from './groom.ts';
 import { type LabelHistory, type PrCheck, addPrLabels, configureGitHub, editPrBody, fetchIssueAuthor, freshGitHubToken, hasGitHubAppAuth, issueLabels, labelHistory, removeIssueLabels, approveHeldRuns, awaitPrChecks, closeIssue, closePr, closePrQuietly, commentOnIssue, commentOnPr, createIssue, createPr, defaultBranchHead, ensureLabel, findPrByBranch, ghLogin, annotateAdvisory, dismissCodeScanningAlert, listAcceptedReports, listAdvisoryReports, listAllIssuesByLabel, listCodeScanningAlerts, listDependabotAlerts, listDependabotPrs, listOpenPrs, listPrsByLabel, listPrsForReview, markPrReady, matchingBranch, mergePr, prChecks, prMergeable, reopenPr, requiredChecks, trustedAuthors, userId, userProfile, viewPr, viewPrForReview, collaboratorPermission, type PrData } from './github.ts';
 import { ENV_AGENT_MARK, environmentChangedAt, filedIssueBody, parseEnvReport, recentVerdicts, skipReason, unreadFactoryPrs, withOpenedThisTick, workerSkipReason, type UnreadPrs } from './environment.ts';
 import { declinedSimplifications, recentlyMergedFactoryPrs, shrinks, skipReason as simplifySkipReason } from './simplify.ts';
 import { goalAgentName, goalComment, goalHistory, goalOfBranch, goalQueue, isGoal, parseGoalReply, type GoalOutcome } from './goals.ts';
 import { carried, depsQueue, depsStamp, droppedReasons, skipReason as depsSkipReason, upgradeIssue, upgradeKey, upgradeKeyOf, type DepsPr } from './deps.ts';
-import { alertKey, fixedReports, keysIn, offeredLine, openReports, parseFixReply, securityPrComment, securityQueue, skipReason as securitySkipReason, type FixReply, type OfferedAlert, type SecurityAlert, type SecurityBackport } from './security.ts';
+import { alertKey, fixedReports, isReport, keysIn, offeredLine, openReports, parseFixReply, securityPrComment, securityQueue, skipReason as securitySkipReason, type FixReply, type OfferedAlert, type SecurityAlert, type SecurityBackport } from './security.ts';
 import { closedIssues, closingRefs, coAuthorTrailer, intoIgnoredBranch, isBot, latestReview, mayMergeGithub, parseReviewReply, reviewComment, failedReviews, reviewClaimed, reviewFailedMarker, reviewQueue, reviewStamp, sameCommit, skipReason as reviewSkipReason, supersedesBody, touchesGithub, type ReviewOutcome, type ReviewPr, type ReviewReply } from './review.ts';
 
 export function log(msg: string): void {
@@ -1780,9 +1780,7 @@ export async function securityInputs(config: FactoryConfig): Promise<{ skip: str
   };
 }
 
-const isReport = (key: string) => key.startsWith('advisory#');
-
-function securityPromptFor(config: FactoryConfig, inputs: { offered: OfferedAlert[]; openPrs: string[] }, backport?: SecurityQuestion): string {
+function securityPromptFor(config: FactoryConfig, inputs: { offered: OfferedAlert[]; openPrs: string[] }, backport?: BackportQuestion): string {
   return securityPrompt({
     alerts: inputs.offered.filter((o) => o.alert.kind !== 'advisory').map(offeredLine),
     advisories: inputs.offered.filter((o) => o.alert.kind === 'advisory').map(offeredLine),
@@ -1793,9 +1791,6 @@ function securityPromptFor(config: FactoryConfig, inputs: { offered: OfferedAler
   });
 }
 
-/** The backport question a security pass asks: the release line, its label, and the deployment's rule. */
-type SecurityQuestion = { label: string; branch: string; rule: string };
-
 /**
  * Whether a security pass asks the backport question, and about which branch.
  * Only with `groom.backport.ruleFile` set: without it the phase is what it was
@@ -1804,7 +1799,7 @@ type SecurityQuestion = { label: string; branch: string; rule: string };
  * is skipped, since one run without the question opens a PR that never gets
  * the label.
  */
-async function securityQuestion(config: FactoryConfig): Promise<SecurityQuestion | undefined> {
+async function backportQuestion(config: FactoryConfig): Promise<BackportQuestion | undefined> {
   const backport = config.groom.backport;
   if (!backport?.ruleFile) return undefined;
   const branch = await backportBranch(config);
@@ -1913,9 +1908,9 @@ export async function runSecurityPhase(ctx: FactoryContext, worker: CodingWorker
     return null;
   }
   // Looked up only once there is something to fix, so an idle tick makes no extra call.
-  let question: SecurityQuestion | undefined;
+  let question: BackportQuestion | undefined;
   try {
-    question = await securityQuestion(config);
+    question = await backportQuestion(config);
   } catch (err) {
     log(`security: skipped this tick — ${(err as Error).message}`);
     return null;
@@ -2346,7 +2341,7 @@ async function dryRun(ctx: FactoryContext, allCandidates: Task[]): Promise<void>
     // As the groom's dry run does: a branch that cannot be looked up prints the prompt without the question.
     // A rule file that cannot be read is not that, and fails here as it does there.
     loadBackportRule(config);
-    console.log(`\n${securityPromptFor(config, security, await securityQuestion(config).catch(() => undefined))}\n`);
+    console.log(`\n${securityPromptFor(config, security, await backportQuestion(config).catch(() => undefined))}\n`);
   }
 
   const goals = await goalInputs(config, allCandidates);

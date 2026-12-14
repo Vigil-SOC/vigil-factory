@@ -95,13 +95,16 @@ Otherwise add no line. The factory puts the \`${backport.label}\` label on the i
 ${backport.rule === undefined ? '' : backportRule(backport.rule)}`;
 }
 
+/** The backport question a security pass asks: the release line, its label, and the deployment's rule. */
+export type BackportQuestion = { label: string; branch: string; rule: string };
+
 /**
  * The security fixer's backport question: the same one the groomer asks of a
  * bug, asked of the PR it opens, and judged against the deployment's rule —
  * handed here whole, and nothing of the principles with it. The answer is
  * given once, when the PR opens; a fix round does not ask it again.
  */
-function securityBackportSection(backport: { label: string; branch: string; rule: string } | undefined): string {
+function securityBackportSection(backport: BackportQuestion | undefined): string {
   if (!backport) return '';
   const b = backport.branch;
   return `
@@ -642,7 +645,7 @@ export const BOOT_CHECK_PROMPT = 'This session only checks that the machine boot
  * a report's severity to the agent's rating. With `backport` given, a
  * `BACKPORT:` line puts the release line's label on the PR.
  */
-export function securityPrompt(opts: { alerts: string[]; advisories?: string[]; openPrs: string[]; budget: RunBudget; verification?: Verification; backport?: { label: string; branch: string; rule: string } }): string {
+export function securityPrompt(opts: { alerts: string[]; advisories?: string[]; openPrs: string[]; budget: RunBudget; verification?: Verification; backport?: BackportQuestion }): string {
   const verification = opts.verification ?? NO_POLICY;
   const advisories = opts.advisories ?? [];
   const open = opts.openPrs.length > 0
