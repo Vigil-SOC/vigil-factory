@@ -61,6 +61,8 @@
 // default, and this software runs nowhere public — so it is answered with a
 // public PR like any other.
 
+import { backportReason } from './backport.ts';
+
 export const SEVERITIES = ['low', 'medium', 'high', 'critical'] as const;
 export type Severity = typeof SEVERITIES[number];
 
@@ -137,6 +139,9 @@ export function rankedSeverity(a: Pick<SecurityAlert, 'severity'>): Severity {
 export function alertKey(a: Pick<DependabotAlert | CodeScanningAlert, 'kind' | 'number'> | Pick<AdvisoryReport, 'kind' | 'ghsa'>): string {
   return a.kind === 'advisory' ? `advisory#${a.ghsa}` : `${a.kind}#${a.number}`;
 }
+
+/** Whether a key names a privately reported advisory, not an alert. */
+export const isReport = (key: string): boolean => key.startsWith('advisory#');
 
 const KEY_RE = /\b(?:(dependabot|code-scanning)#(\d+)|(advisory)#(GHSA-[a-z0-9]{4}-[a-z0-9]{4}-[a-z0-9]{4}))\b/gi;
 export const keysIn = (text: string): string[] => [...text.matchAll(KEY_RE)]
@@ -320,6 +325,25 @@ export interface FixReply {
   dismiss: { key: string; reason: string }[];
   /** Reports whose severity the agent rated differently from the reporter. */
   rerate: { key: string; severity: Severity; reason: string }[];
+  /** Why the fix also belongs on the release line, from a `BACKPORT: yes — <reason>` line. */
+  backport?: string;
+}
+
+/**
+ * Anything shaped like an HTML comment, taken out. The agent's backport reason
+ * goes onto the PR, where `claimedBy` reads a stamp in any comment as a claim,
+ * and the agent that wrote it has read reports written by outsiders.
+ *
+ * Taken out until none is left: one pass over `<!-<!-- x -->- … -->` removes
+ * the inner comment and leaves the outer one whole.
+ */
+export function withoutHtmlComments(text: string): string {
+  let out = text;
+  for (let before = ''; before !== out;) {
+    before = out;
+    out = out.replace(/<!--[\s\S]*?(?:-->|$)/g, '');
+  }
+  return out.replace(/\s+/g, ' ').trim();
 }
 
 /**
@@ -329,7 +353,8 @@ export interface FixReply {
  * another severity (`SEVERITY:` lines). Only offered alerts count, each once
  * as fixed or dismissed; a dependency alert cannot be dismissed. A re-rating
  * stands on its own: a report may be re-rated and fixed, re-rated and left for
- * the next pass, or re-rated and closed.
+ * the next pass, or re-rated and closed. A `BACKPORT: yes` line, anywhere in
+ * the reply, gives the reason the fix belongs on the release line too.
  */
 export function parseFixReply(text: string, offered: string[]): FixReply {
   const allowed = new Set(offered.map((k) => keysIn(k)[0] ?? k));
@@ -348,7 +373,45 @@ export function parseFixReply(text: string, offered: string[]): FixReply {
     rerated.add(key);
     rerate.push({ key, severity: parseSeverity(m[2]), reason: m[3]!.trim() });
   }
-  return { fixed, dismiss, rerate };
+  const reason = backportReason(text);
+  return { fixed, dismiss, rerate, ...(reason !== undefined ? { backport: withoutHtmlComments(reason) } : {}) };
+}
+
+/** What became of a `BACKPORT: yes` on a security PR: the branch, the label, the agent's reason, and whether the label went on. */
+export interface SecurityBackport {
+  label: string;
+  branch: string;
+  reason: string;
+  labelled: boolean;
+}
+
+/**
+ * The factory's comment on a security PR: the stamp that claims the alerts it
+ * fixes, what happens to them, and — when the agent said the fix belongs on
+ * the release line — why, and whether the label went on. A PR that names no
+ * alert gets the comment for its backport alone, with no stamp; one that names
+ * none and is no backport gets no comment at all.
+ */
+export function securityPrComment(fixed: string[], urls: Map<string, string>, backport?: SecurityBackport): string | null {
+  const parts: string[] = [];
+  if (fixed.length > 0) {
+    const alerts = fixed.filter((k) => !isReport(k)).length;
+    const reports = fixed.length - alerts;
+    const then = [
+      alerts > 0 ? `GitHub closes ${alerts === 1 ? 'the alert' : 'each alert'} once this reaches the default branch; one still open a day after the merge is offered to the factory again.` : null,
+      reports > 0 ? `${reports === 1 ? 'The report is' : 'The reports are'} accepted as ${reports === 1 ? 'a draft advisory' : 'draft advisories'} naming this PR; the factory closes ${reports === 1 ? 'it' : 'them'} on its first pass after this merges.` : null,
+    ].filter(Boolean).join(' ');
+    parts.push(`${securityStamp(fixed)}\n🏭 **Factory security fix** for ${fixed.map((k) => `[${k}](${urls.get(k)})`).join(', ')}. ${then}`);
+  }
+  if (backport) {
+    if (parts.length === 0) parts.push('🏭 **Factory security fix.**');
+    const why = backport.reason ? `: ${withoutHtmlComments(backport.reason)}.` : '.';
+    const label = backport.labelled
+      ? `The factory added the \`${backport.label}\` label, so the fix is copied there once it merges; remove the label if that is wrong.`
+      : `The factory could not add the \`${backport.label}\` label; add it by hand and the fix is copied there once it merges.`;
+    parts.push(`**Backport.** This fix belongs on \`${backport.branch}\` too${why} ${label}`);
+  }
+  return parts.length ? parts.join('\n\n') : null;
 }
 
 /** Why the security phase is not running at all, or null if it may. */

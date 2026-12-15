@@ -442,6 +442,56 @@ describe('a deployment\'s release line and sibling repos', () => {
     expect(implementPrompt({ ...task, labels: ['backport'] })).toBe(implementPrompt(task));
     expect(implementPrompt(task)).not.toMatch(/backport/i);
   });
+
+  const rule = 'A fix goes there when it fixes a crash.\n\nAnything with a migration waits.';
+
+  it('with a rule file, the groom carries the rule in its backport section and moves nothing else', () => {
+    const backport = { label: 'backport', branch: 'release/0.6.x' };
+    const plain = groomPrompt(task, 'principles', budget, undefined, { backport });
+    const p = groomPrompt(task, 'principles', budget, undefined, { backport: { ...backport, rule } });
+    expect(p).toContain('judge the fix against the backport rule below.');
+    expect(p).not.toContain('the backport rule in the principles below');
+    expect(p).toContain('The backport rule:\n\n> A fix goes there when it fixes a crash.\n>\n> Anything with a migration waits.\n');
+    // The rule sits in the backport section, ahead of the principles.
+    expect(p.indexOf('> Anything with a migration waits.')).toBeLessThan(p.indexOf('## Principles'));
+    expect(p.replace('the backport rule below', 'the backport rule in the principles below')
+      .replace('\nThe backport rule:\n\n> A fix goes there when it fixes a crash.\n>\n> Anything with a migration waits.\n', '')).toBe(plain);
+  });
+
+  /** What `b` adds to `a`, when it adds one stretch and changes nothing else; null otherwise. */
+  const added = (a: string, b: string): string | null => {
+    let i = 0;
+    while (i < a.length && a[i] === b[i]) i++;
+    let j = 0;
+    while (j < a.length - i && a[a.length - 1 - j] === b[b.length - 1 - j]) j++;
+    return a.slice(0, i) + a.slice(a.length - j) === a && b.length - j >= i ? b.slice(i, b.length - j) : null;
+  };
+
+  it('the security fixer asks nothing of the release line unless given a rule and a branch', () => {
+    const opts = { alerts: ['dependabot#1 lodash'], openPrs: [], budget };
+    const plain = securityPrompt(opts);
+    expect(plain).not.toMatch(/backport/i);
+  });
+
+  it('given a rule and a branch, the security fixer is asked the backport question against the rule alone', () => {
+    const opts = { alerts: ['dependabot#1 lodash'], advisories: ['### advisory#GHSA-aaaa-bbbb-cccc — x'], openPrs: [], budget };
+    const plain = securityPrompt(opts);
+    const p = securityPrompt({ ...opts, backport: { label: 'backport', branch: 'release/1.3.x', rule } });
+    // One section added, and nothing else in the prompt moves.
+    const section = added(plain, p)!;
+    expect(section).not.toBeNull();
+    expect(section).toContain('git show origin/release/1.3.x:<path>');
+    expect(section).toContain('lockfile or manifest still resolves a vulnerable version');
+    expect(section).toContain('BACKPORT: yes — <one-line reason>');
+    expect(section).toContain('beside your ALERTS line, before or after it');
+    expect(section).toContain('`backport` label on the PR');
+    expect(section).toContain('your SEVERITY line');
+    expect(section).toContain('Never weaken or hold back a correct fix');
+    expect(section).toContain('without describing how to exploit');
+    expect(section).toContain('The backport rule:\n\n> A fix goes there when it fixes a crash.\n>\n> Anything with a migration waits.');
+    // The rule, and nothing of the principles.
+    expect(p).not.toMatch(/principles/i);
+  });
 });
 
 describe('attribution trailers in prompts', () => {

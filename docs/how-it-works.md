@@ -243,7 +243,9 @@ at grooming time, not at coding time.
 **A bug may also belong on a release line.** With `groom.backport` set (`{ label, branch }`,
 where `branch` is a glob such as `release/*`) and a matching branch in the target repo — the
 newest, when several match — the groom of a bug also asks whether the code the fix would
-touch exists on that branch and whether the fix meets the backport rule in `principles.md`.
+touch exists on that branch and whether the fix meets the deployment's backport rule: the one
+in `principles.md`, or, with `groom.backport.ruleFile` set, the one in that file, whose text
+the groom prompt then carries under its backport instructions.
 A yes is one line, `BACKPORT: yes — <reason>`: the factory says why in the groom comment and
 adds the label to the issue, and a person removes it if it is wrong; a later groom that finds
 the backport again leaves it off. A later groom that finds no backport takes off a label an
@@ -255,6 +257,15 @@ a labelled issue carries the label before CI runs. A PR the review phase merges,
 before it merges when an issue it closes carries it. A PR a person merges themselves is
 theirs to label. Copying the fix after it merges is the target repo's own automation, not
 the factory's. Absent by default.
+
+**The rule in a file of its own covers security fixes too.** `groom.backport.ruleFile` is the
+path, from the deployment's root, of a file holding the backport rule. The factory reads it
+and puts its text in the prompt; no agent is pointed at the file, and a missing or empty one
+fails `factory check`. With it set, the rule is written once for every agent that is asked
+the question: the groomer reads it there rather than in the principles, and the security
+phase asks it too (see [Security alerts and reported
+advisories](#security-alerts-and-reported-advisories)). Without it the security phase asks
+nothing.
 
 **A close can send the request somewhere it belongs.** With `groom.refileRepos` listing
 repos, a close verdict may end with `REFILE: <owner/repo>` when the principles place the
@@ -934,6 +945,28 @@ readable, or nothing due, no agent starts. Like the dependency batch, the phase 
 the Cursor worker and gets no `worker.agentEnv` credentials, because upgrading a dependency
 runs a release nobody here has read.
 
+**A security fix may belong on the release line.** With `groom.backport.ruleFile` set and a
+branch matching `groom.backport.branch`, the fixer is asked the groomer's backport question
+about the PR it opens. It checks that the code its fix touches exists on that branch — for a
+dependency fix, that the branch's lockfile or manifest still resolves a vulnerable version —
+and judges the fix against the rule, which its prompt carries whole. It sees nothing of the
+principles: they are product direction for judging issues, and an agent that read them might
+let them shape which alerts it fixes or how. Where the rule turns on severity, the rating
+that counts is the agent's own: the alert's, or for a report the one it verified. A yes is a
+`BACKPORT: yes — <reason>` line beside its `ALERTS:` line, read even when bulleted or quoted.
+The factory adds the label to the PR in a call of its own, after `factory:security` is on, so
+a failure there costs the PR neither that label nor its claim on the alerts; the PR comment
+then asks for the label by hand. The reason goes in the factory's comment on the PR — posted
+for a backport even when the PR names no alert, without the claim stamp — with anything
+shaped like an HTML comment taken out, since a stamp in any comment is a claim. The answer is
+given once, when the PR opens; a later fix round does not ask again, and the target repo's
+own check on the copy is what catches a change the rule keeps off the release line. When the
+branch cannot be looked up, the pass is skipped that tick, since one run without the question
+opens a PR that never gets the label; the lookup happens only once there is something to fix.
+An orphaned security PR adopted after its pipeline died has lost the agent's answer, so with
+`ruleFile` set its adoption comment says so and asks for the label by hand if the fix belongs
+on a release line.
+
 ## Deploying
 
 This repo is a deployment: the engine plus the policy that points it at the
@@ -1176,8 +1209,10 @@ committed.
 - `factory.config.json` → `groom.epicModel` — a name from `worker.models` for the epic
   grooms that settle a direction (unset = `worker.model`). The one place a stronger model
   buys the most: the direction every child is built against. See "Epics" above.
-- `factory.config.json` → `groom.backport` — `{ label, branch }` for a repo with a release
-  line: grooming labels the bugs whose fix belongs there too. Absent = never asked. See
+- `factory.config.json` → `groom.backport` — `{ label, branch, ruleFile? }` for a repo with
+  a release line: grooming labels the bugs whose fix belongs there too. `ruleFile` names the
+  file holding the backport rule; with it, grooming reads the rule from that file and the
+  security phase labels its PRs whose fix belongs there too. Absent = never asked. See
   "Grooming" above.
 - `factory.config.json` → `groom.refileRepos` — repos a close verdict may refile an issue
   in instead of only closing it (default none).
@@ -1309,7 +1344,9 @@ Its rows:
   held a merge back; the replacement PR for a fork, fix rounds, checks, agent id, token usage,
   duration.
 - `security` records: the alerts the fixer was handed, the ones its PR claims, the false
-  positives it dismissed, the PR, fix rounds, checks, agent id, token usage, duration.
+  positives it dismissed, the PR, fix rounds, checks, agent id, token usage, duration; and,
+  when the backport question was asked, the branch it was asked about, whether a yes was
+  read, its reason, and whether the label went on.
 - `goal` records: the goal, how the pass ended (`pr-opened` / `reached` / `blocked` /
   `overran` / `failed`), the PR and its additions and deletions, fix rounds, checks, agent
   id, token usage, duration.
@@ -1402,7 +1439,8 @@ src/environment.ts unread-PR bookkeeping + report freshness for the environment 
 src/simplify.ts    the shrink rule, what to point the simplifier at, when not to run it
 src/review.ts      which outside PRs are due, the review stamp, VERDICT parsing, merge rules
 src/deps.ts        which Dependabot PRs a batch is offered, its stamp, what it carried
-src/security.ts    which alerts are due, the claim stamp, ALERTS / FALSE POSITIVE parsing
+src/security.ts    which alerts are due, the claim stamp, ALERTS / FALSE POSITIVE parsing, the PR comment
+src/backport.ts    the BACKPORT line both the groomer and the security fixer answer with
 src/goals.ts       which goals are due a pass, a goal's PRs, the pass stamp, GOAL parsing
 src/selector.ts    wip + assignee filters, SELECTED-line parsing (mechanical only)
 src/prompts.ts     groom + selector + implementer + environment + simplify + review + goal prompts  ← factory policy

@@ -69,6 +69,7 @@
 // them closes. That re-groom writes what the wait was holding back.
 
 import { createHash } from 'node:crypto';
+import { BACKPORT_LINE_RE, backportReason } from './backport.ts';
 import type { GroomVerdict, IssueComment, Task } from './types.ts';
 
 export const NOTES_HEADING = '## Factory grooming notes';
@@ -715,10 +716,6 @@ const VERDICT_RE = /^\s*VERDICT:\s*(groomed|needs[-_ ]?work|epic|done|close)\s*$
 const BLOCKED_RE = /^\s*BLOCKED:\s*#?(\d+)\s*$/gim;
 const CLOSE_RE = /^\s*CLOSE:\s*#?(\d+)\s*$/gim;
 const WAITING_RE = /^\s*WAITING:\s*#?(\d+)\s*$/gim;
-const BACKPORT_RE = /^\s*\**BACKPORT:\**[ \t]*yes\b\**[ \t]*(?:[—–:,-]+[ \t]*)?(.*?)\**[ \t]*$/gim;
-// Only a yes is read, but a "BACKPORT: no" the agent writes anyway is still
-// machinery, not reasoning for the issue comment.
-const BACKPORT_LINE_RE = /^\s*\**BACKPORT:.*$/gim;
 // Read loosely, since a line the factory cannot read keeps the issue open as
 // needs-work: bold, a GitHub URL and a closing full stop all name the same repo.
 const REFILE_RE = /^\s*\**REFILE:\**[ \t]*[`<]?(?:https?:\/\/github\.com\/)?([\w.-]+\/[\w.-]+?)(?:\.git)?\/?[`>]?\.?\**[ \t]*$/gim;
@@ -787,8 +784,8 @@ export function parseGroomReply(text: string): GroomReply | null {
   const children = parseDraftBlocks(text, 'child').drafts;
   const close = [...new Set([...text.matchAll(CLOSE_RE)].map((m) => Number(m[1])))];
   const waiting = [...new Set([...text.matchAll(WAITING_RE)].map((m) => Number(m[1])))];
-  const backportLine = [...text.matchAll(BACKPORT_RE)].at(-1);
-  const backport = backportLine && verdict === 'groomed' ? backportLine[1]!.trim().replace(/\.$/, '') : undefined;
+  const reason = backportReason(text);
+  const backport = reason !== undefined && verdict === 'groomed' ? reason : undefined;
   // "REFILE: n/a" has the shape of owner/repo, but it answers none.
   const refileLine = [...text.matchAll(REFILE_RE)].filter((m) => !REFILE_NONE_RE.test(m[0].trim())).at(-1)?.[1];
   const refile = refileLine && verdict === 'close' ? refileLine : undefined;

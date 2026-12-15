@@ -628,6 +628,15 @@ describe('a backport answer', () => {
     expect(parseGroomReply('Fine.\n\nVERDICT: groomed')!.backport).toBeUndefined();
   });
 
+  it('is read when bulleted or quoted, and still kept out of the reasoning', () => {
+    for (const line of ['- BACKPORT: yes — the same parser ships in the release.', '> BACKPORT: yes — the same parser ships in the release.', '* **BACKPORT:** yes — the same parser ships in the release.']) {
+      const reply = parseGroomReply(`The parser drops the last row.\n\nVERDICT: groomed\n${line}`)!;
+      expect(reply.backport).toBe('the same parser ships in the release');
+      expect(reply.reasoning).toBe('The parser drops the last row.');
+    }
+    expect(parseGroomReply('The parser drops the last row.\n\n- BACKPORT: no\n\nVERDICT: groomed')!.reasoning).toBe('The parser drops the last row.');
+  });
+
   it('is said in the groom comment, with the branch and the label a person may remove', () => {
     const t = task(1, 'the parser drops the last row');
     const reply = parseGroomReply('Why.\n\nVERDICT: groomed\nBACKPORT: yes — same parser on the release line')!;

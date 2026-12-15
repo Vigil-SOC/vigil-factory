@@ -76,7 +76,8 @@
     "principlesFile": "principles.md",
     "backport": {
       "label": "backport",
-      "branch": "release/*"
+      "branch": "release/*",
+      "ruleFile": "backport-rule.md"
     },
     "refileRepos": [
       "Vigil-SOC/vigil-assured"
