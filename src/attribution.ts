@@ -164,6 +164,12 @@ export function attributionTrailers(attr: Attribution): string[] {
   return lines;
 }
 
+/** The login in a PR description's `Operator:` trailer (the last one, as git reads trailers), or null. */
+export function operatorTrailer(prBody: string): string | null {
+  const all = [...prBody.matchAll(/^Operator:[ \t]*@?(\S+)[ \t]*$/gim)];
+  return all.at(-1)?.[1] ?? null;
+}
+
 /**
  * True when a PR deliberately scopes a partial slice (`Part of #N`) without
  * closing `#N`: stamping `Closes: #N` on it would prematurely close the issue.

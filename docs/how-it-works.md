@@ -1368,6 +1368,11 @@ Factory-run: <agent-id>
   `FACTORY_GH_APP_SLUG`) lets human-token runners and App runners trust each other's
   factory comments during a migration. `npm run factory -- token` prints a fresh
   installation token for shell wrappers (`tick.sh`, `babysit.sh`).
+- **Several runners on one App**: runners sharing an App author as the same bot, so each
+  must set its own `FACTORY_OPERATOR`. A runner counts against its slots, and hands back,
+  only the App's PRs whose `Operator:` trailer names its operator (or that carry none);
+  the rest are another runner's. Give each runner its own App private key, so one can be
+  revoked alone.
 
 ## Architecture
 

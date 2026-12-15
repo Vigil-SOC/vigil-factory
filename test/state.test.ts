@@ -464,5 +464,31 @@ describe('reconcileOutcomes: what a dead pipeline left behind', () => {
     expect(cap.openPrs).toEqual([{ url: 'https://github.com/o/r/pull/10', title: 'Bot PR' }]);
     expect(cap.slots).toBe(1);
   });
-});
 
+  it('tells runners sharing one App apart by the Operator trailer', async () => {
+    const dir = mkdtempSync(resolve(tmpdir(), 'factory-state-'));
+    const state = new FactoryState({ ...config(3), identity: { operator: 'alice' } }, new Telemetry(dir), dir);
+    ghLogin.mockResolvedValue('acme-factory[bot]');
+    listPrsByLabel.mockResolvedValue([
+      { url: 'https://github.com/o/r/pull/10', title: 'Mine', author: { login: 'app/acme-factory' }, body: 'x\n\nOperator: alice\nFactory-run: 1' },
+      { url: 'https://github.com/o/r/pull/11', title: 'Theirs', author: { login: 'app/acme-factory' }, body: 'x\n\nOperator: bob\nFactory-run: 2' },
+      { url: 'https://github.com/o/r/pull/12', title: 'Unstamped', author: { login: 'app/acme-factory' }, body: 'x' },
+    ]);
+    const log = vi.fn();
+
+    const cap = await state.capacity(log);
+    expect(cap.openPrs.map((pr) => pr.title)).toEqual(['Mine', 'Unstamped']);
+    expect(log).toHaveBeenCalledWith(expect.stringContaining('pull/11 (operator bob)'));
+  });
+
+  it('ignores the Operator trailer for a human runner, whose PRs are its own by author', async () => {
+    const { state } = stateFor(3);
+    ghLogin.mockResolvedValue('alice');
+    listPrsByLabel.mockResolvedValue([
+      { url: 'https://github.com/o/r/pull/10', title: 'Mine', author: { login: 'alice' }, body: 'Operator: bob' },
+    ]);
+
+    const cap = await state.capacity(() => {});
+    expect(cap.openPrs.map((pr) => pr.title)).toEqual(['Mine']);
+  });
+});
