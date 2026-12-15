@@ -2499,7 +2499,7 @@ async function handBackStuckPrs(ctx: FactoryContext, worker: CodingWorker): Prom
   // it, and two agents pushing to one branch is a collision.
   const labels = (await reviewsGoalPasses(config)) ? unreviewedLabels(config) : factoryPrLabels(config);
   const byLabel = await Promise.all(labels.map((label) => listPrsByLabel(repo, label, 'open')));
-  const open = await ownPrs(byLabel.flat(), log);
+  const open = await ownPrs(byLabel.flat(), log, operatorLogin(config));
   // These carry code nobody here wrote — an outside PR's, new package
   // releases — so a fresh agent on one gets a machine of its own, as the
   // agent that opened it had.

@@ -9,8 +9,8 @@ import { existsSync, mkdirSync, readFileSync, rmSync, writeFileSync } from 'node
 import { resolve } from 'node:path';
 import type { CurrentRun } from './types.ts';
 import type { FactoryConfig } from './config.ts';
-import { backportLabelOn, repoSlug } from './config.ts';
-import { sameLogin } from './attribution.ts';
+import { backportLabelOn, operatorLogin, repoSlug } from './config.ts';
+import { isBotLogin, operatorTrailer, sameLogin } from './attribution.ts';
 import { addIssueLabels, addPrLabels, closePr, commentOnIssue, commentOnPr, ensureLabel, ghLogin, issueLabels, labelHistory, linkedIssueNumber, listIssuesByLabel, listOpenPrs, listPrsByLabel, markPrReady, prMergeable, referenceState, removeIssueLabels, type PrData } from './github.ts';
 import { factoryComment } from './groom.ts';
 import { leakedClaims, orphanedPrs, pastGrace, phaseOrphans, spentVerdicts, unclaimedAnswers, unheldClaims, unrecordedOutcomes, withSource, type OrphanPhase } from './outcomes.ts';
@@ -33,16 +33,30 @@ export function processAlive(pid: number): boolean {
  * people run their own factories on the same repo under the same labels; their
  * PRs wait on them, not on us. From Oct 23 two other runners' open PRs held
  * every slot here for three days. Unknown who we are, every PR counts.
+ *
+ * Runners sharing one GitHub App author as the same bot, so the author no
+ * longer tells them apart. The `Operator:` trailer the controller stamps on
+ * every PR does: an App runner leaves a PR whose trailer names another
+ * operator to that operator's runner. One with no trailer cannot be placed,
+ * and counts for every runner on the App.
  */
-export async function ownPrs<T extends { author: { login: string }; url: string }>(prs: T[], log: (msg: string) => void): Promise<T[]> {
+export async function ownPrs<T extends { author: { login: string }; url: string; body?: string }>(prs: T[], log: (msg: string) => void, operator: string | null = null): Promise<T[]> {
   const me = await ghLogin().catch((err: Error) => {
     log(`could not tell which PRs are this runner's (${err.message}); counting every one`);
     return null;
   });
   if (me === null) return prs;
-  const own = prs.filter((pr) => sameLogin(pr.author.login, me));
-  const others = prs.filter((pr) => !sameLogin(pr.author.login, me));
-  if (others.length > 0) log(`not ours, so not counted: ${others.map((pr) => `${pr.url} (${pr.author.login})`).join(' ')}`);
+  const mine = (pr: T): boolean => {
+    if (!sameLogin(pr.author.login, me)) return false;
+    if (!isBotLogin(me)) return true;
+    const stamped = operatorTrailer(pr.body ?? '');
+    return stamped === null || (operator !== null && sameLogin(stamped, operator));
+  };
+  const own = prs.filter(mine);
+  const others = prs.filter((pr) => !mine(pr));
+  if (others.length > 0) {
+    log(`not ours, so not counted: ${others.map((pr) => `${pr.url} (${sameLogin(pr.author.login, me) ? `operator ${operatorTrailer(pr.body ?? '')}` : pr.author.login})`).join(' ')}`);
+  }
   return own;
 }
 
@@ -286,7 +300,7 @@ export class FactoryState {
    */
   async capacity(log: (msg: string) => void): Promise<Capacity> {
     const limit = this.config.maxConcurrentJobs;
-    const openPrs = (await ownPrs(await listPrsByLabel(this.repo, this.config.labels.factoryPr, 'open'), log)).map((pr) => ({
+    const openPrs = (await ownPrs(await listPrsByLabel(this.repo, this.config.labels.factoryPr, 'open'), log, operatorLogin(this.config))).map((pr) => ({
       url: pr.url,
       title: pr.title,
     }));
