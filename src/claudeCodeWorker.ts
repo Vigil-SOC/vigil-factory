@@ -50,6 +50,7 @@ import {
   bootEnvironment, ensureImage, execArgs, execIn, homeOf, parseEnvironment, removeContainer, startContainer, sweepContainers,
   type CursorEnvironment,
 } from './container.ts';
+import { isMultiValuedTrailer } from './attribution.ts';
 import { ghCommitIdentity } from './github.ts';
 import { GITHUB_APP_SECRET_ENV_VARS } from './githubApp.ts';
 import {
@@ -481,15 +482,20 @@ const sq = (s: string) => `'${s.replace(/'/g, `'\\''`)}'`;
 /**
  * A git `prepare-commit-msg` hook that stamps attribution trailers on every
  * non-merge commit without duplicating trailers the message already carries.
+ * A multi-valued trailer (`Co-authored-by`) is added unless the message names
+ * the same person already: the agent's own co-author line must not suppress
+ * the requester's.
  */
 export function commitTrailerHookScript(trailers: string[]): string {
-  const args = trailers.map((t) => `--trailer ${sq(t)}`).join(' ');
+  const args = trailers
+    .map((t) => `--if-exists ${isMultiValuedTrailer(t) ? 'addIfDifferent' : 'doNothing'} --trailer ${sq(t)}`)
+    .join(' ');
   return `#!/bin/sh
 # Installed by the software factory to stamp attribution trailers on commits.
 case "\${2:-}" in
   merge|squash) exit 0 ;;
 esac
-git interpret-trailers --in-place --if-exists doNothing ${args} "$1"
+git interpret-trailers --in-place ${args} "$1"
 `;
 }
 

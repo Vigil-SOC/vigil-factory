@@ -96,7 +96,9 @@ credentials (`FACTORY_GH_APP_ID` + `FACTORY_GH_APP_PRIVATE_KEY` or `_PATH`), the
 controller mints 1-hour installation tokens and strips the private key variables from
 agent and container environments (`src/claudeCodeWorker.ts`). A `Requested-by:` line on
 an issue is trusted only when the issue was filed by a trusted author (runner, org
-member, or bot), so an external issue author cannot spoof attribution.
+member, or bot), so an external issue author cannot spoof attribution. The requester's
+`Co-authored-by:` trailer follows the same resolution: an external author can be credited
+for an issue they filed and the factory built, never for someone else's.
 
 **State is on GitHub.** The factory keeps no database; its decisions are labels and
 signed comments anyone can read and audit.

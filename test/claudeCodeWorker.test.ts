@@ -296,4 +296,39 @@ describe('commitTrailerHookScript', () => {
       rmSync(repo, { recursive: true, force: true });
     }
   });
+
+  it("adds the requester's co-author line beside the agent's own, once", () => {
+    const repo = mkdtempSync(resolve(tmpdir(), 'factory-hook-'));
+    try {
+      const git = (...args: string[]) => execFileSync('git', args, { cwd: repo, encoding: 'utf8' }).trim();
+      git('init', '-q');
+      git('config', 'user.name', 'acme-factory[bot]');
+      git('config', 'user.email', '777+acme-factory[bot]@users.noreply.github.com');
+
+      const requester = 'Co-authored-by: Jane Doe <42+janedoe@users.noreply.github.com>';
+      const hookFile = resolve(repo, '.git', 'hooks', 'prepare-commit-msg');
+      writeFileSync(hookFile, commitTrailerHookScript([
+        'Requested-by: Jane Doe <42+janedoe@users.noreply.github.com>',
+        requester,
+        'Factory-run: sess-123',
+      ]), { mode: 0o755 });
+      chmodSync(hookFile, 0o755);
+
+      writeFileSync(resolve(repo, 'a.txt'), 'one\n');
+      git('add', 'a.txt');
+      git('commit', '-q', '-m', 'Add feature\n\nCo-Authored-By: Claude Opus 5.5 <noreply@anthropic.com>');
+      const first = git('log', '-1', '--format=%B');
+      expect(first).toContain('Co-Authored-By: Claude Opus 5.5 <noreply@anthropic.com>');
+      expect(first).toContain(requester);
+      expect(first).toContain('Requested-by: Jane Doe <42+janedoe@users.noreply.github.com>');
+
+      writeFileSync(resolve(repo, 'b.txt'), 'two\n');
+      git('add', 'b.txt');
+      git('commit', '-q', '-m', `Follow-up\n\n${requester}`);
+      const second = git('log', '-1', '--format=%B');
+      expect(second.match(/^Co-authored-by: Jane Doe/gm)).toHaveLength(1);
+    } finally {
+      rmSync(repo, { recursive: true, force: true });
+    }
+  });
 });

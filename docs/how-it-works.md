@@ -1343,16 +1343,28 @@ the epic. The factory carries the attribution chain end to end:
 
 ```text
 Requested-by: Jane Doe <12345+janedoe@users.noreply.github.com>
+Co-authored-by: Jane Doe <12345+janedoe@users.noreply.github.com>
 Epic: #5421
 Closes: #5422
 Operator: alice
 Factory-run: <agent-id>
 ```
 
-  `Requested-by` uses GitHub's noreply address (`<id>+<login>@users.noreply.github.com`)
-  so personal email addresses never enter public git history while keeping the GitHub
-  login machine-readable. It is intentionally `Requested-by` rather than `Co-authored-by`,
-  which GitHub and readers interpret as code authorship. Partial-slice PRs that open with
+  `Requested-by` and `Co-authored-by` use GitHub's noreply address
+  (`<id>+<login>@users.noreply.github.com`) so personal email addresses never enter public
+  git history while keeping the GitHub login machine-readable. `Requested-by` records who
+  asked for the work, for release notes and audits. `Co-authored-by` names the same person
+  so GitHub counts them in the repository's contributors graph and contributor count, as it
+  already counts the agent that wrote the code. Without it, a person whose issue or epic the
+  factory builds earns no contributor credit, however much of the code traces to their
+  request. The line appears only when the factory knows the requester's GitHub user id,
+  because GitHub attributes a co-author only by an email tied to the account. The commit
+  hook adds it with `--if-exists addIfDifferent`, so the agent's own co-author line never
+  suppresses it, and the PR-description stamp adds it beside existing co-authors, never in
+  their place. Both lines name the requester that `resolveRequester` trusts (see
+  [the threat model](threat-model.md)), so an outside
+  filer can earn credit for an issue of their own that the factory built but cannot put
+  another person's name on it. Partial-slice PRs that open with
   `Part of #N` keep that link and do not get `Closes: #N` forced onto them. Setting the
   target repository's squash-merge default commit message to **"Pull request title and
   description"** preserves this trailer block on the default branch for release notes.
