@@ -185,6 +185,24 @@ filled in. It merges the factory's PRs with the VM's `GH_TOKEN`, starts a tick t
 Its pass logs are `telemetry/babysit/pass-gcp-*.log`. A Mac babysitter and this one may
 run at once: merging an already-merged PR is a no-op, and each keeps its own journal.
 
+## The Muse Code worker
+
+A host can run its agents on Muse Code instead of Claude Code, for example while the
+Claude subscription is out of usage. Put these in `~/vigil-factory/.env` on the host and
+re-run `setup.sh` (or `provision.sh`):
+
+```bash
+FACTORY_WORKER=muse-code
+META_API_KEY=...        # the runner's Muse auth; add it by hand, as with GH_TOKEN
+```
+
+`setup.sh` then installs `muse` in `~/.local/bin`: the release on Meta's stable channel
+(`FACTORY_MUSE_VERSION` pins another), checked against the SHA-256 in that release's
+manifest. `tick.sh` runs the `muse` model from `worker.models` (`muse-spark-1.3`) unless
+`FACTORY_MODEL` names another. With GitHub App auth the agents get the same refreshed
+installation tokens as on Claude Code, and never the App's private key. The babysitter
+still runs on `claude`. Remove `FACTORY_WORKER` to go back to Claude Code.
+
 ## Sessions at once
 
 A plain `npm run factory -- run` anywhere gets one Claude Code session at a time

@@ -45,6 +45,12 @@
           "context": "300k",
           "effort": "medium"
         }
+      },
+      "muse": {
+        "id": "muse-spark-1.3",
+        "params": {
+          "effort": "high"
+        }
       }
     },
     "containers": true,
