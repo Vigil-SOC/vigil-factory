@@ -109,7 +109,11 @@ install_cron() {
   gcp="$(engine_scripts)" || return 0
   say "cron"
   mkdir -p "$DIR/telemetry"
-  local tick="47 */2 * * * $gcp/tick.sh >> $DIR/telemetry/cron.stdout.log 2>&1"
+  # FACTORY_TICK_SCHEDULE in .env (a cron schedule, e.g. "47 * * * *" for
+  # hourly) changes how often; a tick still running makes the next one skip.
+  local schedule
+  schedule="$(grep -E '^[[:space:]]*FACTORY_TICK_SCHEDULE[[:space:]]*=' "$DIR/.env" 2>/dev/null | tail -1 | cut -d= -f2- | tr -d "\"'")"
+  local tick="${schedule:-47 */2 * * *} $gcp/tick.sh >> $DIR/telemetry/cron.stdout.log 2>&1"
   # The babysitter every 90 minutes (cron has no 90-minute step: on the hour
   # every third hour, and at :30 of the hours between), merging what the
   # factory built and starting a tick if none runs. See contrib/gcp/babysit.sh.

@@ -206,6 +206,13 @@ runs on Muse too (`muse exec`, `FACTORY_BABYSIT_MODEL`, default `muse-spark-1.3`
 a `gh` first on its PATH refuses `gh pr merge` and `gh pr review`, since `muse exec` has no
 `--disallowedTools`. Remove `FACTORY_WORKER` to go back to Claude Code.
 
+## How often it ticks
+
+Every two hours at :47 by default. `FACTORY_TICK_SCHEDULE` in `.env` (a cron schedule,
+such as `47 * * * *` for hourly) changes it at the next `setup.sh`. A tick still running
+when the next is due makes that one skip, so ticking more often only adds work when
+ticks finish inside the interval.
+
 ## Sessions at once
 
 A plain `npm run factory -- run` anywhere gets one Claude Code session at a time

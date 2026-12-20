@@ -287,7 +287,12 @@ export class MuseCodeWorker implements CodingWorker {
     if (this.opts.spawnClient) return this.opts.spawnClient(this.opts.bin);
     return MuseClient.spawn({
       museBin: this.opts.bin,
-      args: ['serve'],
+      // No shell sandbox: an agent pushes, runs `gh`, Docker and the live
+      // test, which Muse's sandbox (proxy-only network) would refuse, and on
+      // a host that denies unprivileged user namespaces (Ubuntu 24.04's
+      // AppArmor default) bubblewrap fails before any command runs. The
+      // counterpart of claude-code's --dangerously-skip-permissions.
+      args: ['serve', '--disable-sandbox'],
       env: this.hostEnv(),
       clientInfo: { name: 'vigil_factory', version: '0.1.0' },
     });
