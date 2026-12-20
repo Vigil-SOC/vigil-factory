@@ -113,6 +113,9 @@ export interface CodingWorker {
   /** The factory is finished with this agent and will send it nothing more: a
    *  local worker frees what the agent held, its container included. */
   done?(handle: RunHandle): Promise<void>;
+  /** The process is finished with this worker: a local worker whose agents
+   *  outlive their turns (a Muse host) ends them, so the tick can exit. */
+  close?(): Promise<void>;
 }
 
 export interface StartOptions {

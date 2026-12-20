@@ -162,6 +162,8 @@ interface Session {
   /** Whether a turn that ends with no PR is asked to finish one. */
   expectsPr: boolean;
   usage: TokenUsage[];
+  /** Its host has been closed: a read-only session is, once its turn ends. */
+  closed?: boolean;
 }
 
 /** The factory's ModelSpec, written for Cursor's parameter shape, as a Muse
@@ -443,9 +445,20 @@ export class MuseCodeWorker implements CodingWorker {
     return this.launch(sessionId, session, `${prompt}\n\n${note}`, undefined, true);
   }
 
+  /** A read-only session (a groom, the selector) is never sent a follow-up,
+   *  so its host goes when its turn does; its usage and clone stay. Without
+   *  this a tick whose grooms ended keeps their `muse serve` hosts, and so
+   *  the process, alive. */
+  private async endReadOnly(session: Session): Promise<void> {
+    if (session.branch || session.closed) return;
+    session.closed = true;
+    await session.client.close().catch(() => {});
+  }
+
   async continueRun(handle: RunHandle, instruction: string): Promise<RunHandle> {
     const session = this.sessions.get(handle.agentId);
     if (!session) throw new Error(`MuseCodeWorker: no session for ${handle.agentId} in this process`);
+    if (session.closed) throw new Error(`MuseCodeWorker: session ${handle.agentId} was read-only and has ended; it takes no follow-ups`);
     return this.launch(handle.agentId, session, instruction);
   }
 
@@ -471,6 +484,7 @@ export class MuseCodeWorker implements CodingWorker {
         this.sessions.delete(handle.agentId);
         throw new RunBudgetExceeded(handle.runId, this.opts.maxRunMinutes);
       }
+      await this.endReadOnly(session);
       // A run that publishes code gets a last turn to publish what it has; its
       // budget is that turn's length, and a turn with no PR is not asked again.
       if (!session.branch || run.wrappedUp) throw new RunBudgetExceeded(handle.runId, this.opts.maxRunMinutes);
@@ -484,6 +498,7 @@ export class MuseCodeWorker implements CodingWorker {
     }
 
     const result = outcome.result;
+    await this.endReadOnly(session);
     const usage = result.usage ? usageFromMuse(result.usage) : null;
     if (usage) session.usage.push(usage);
     const { status, reason } = turnStatus(result);
@@ -550,9 +565,20 @@ export class MuseCodeWorker implements CodingWorker {
   async done(handle: RunHandle): Promise<void> {
     const session = this.sessions.get(handle.agentId);
     if (!session) return;
-    await session.client.close().catch(() => {});
+    if (!session.closed) await session.client.close().catch(() => {});
     this.sessions.delete(handle.agentId);
     this.log(`closed muse session ${handle.agentId}`);
+  }
+
+  /** Ends every host still open — the sessions no phase called `done` on —
+   *  and the token refresher, so the process can exit. */
+  async close(): Promise<void> {
+    if (this.tokenRefresher) clearInterval(this.tokenRefresher);
+    this.tokenRefresher = null;
+    const open = [...this.sessions.entries()].filter(([, s]) => !s.closed);
+    await Promise.all(open.map(([, s]) => s.client.close().catch(() => {})));
+    for (const [, s] of open) s.closed = true;
+    if (open.length > 0) this.log(`closed ${open.length} muse session(s) still open at the end of the run`);
   }
 
   opaqueRunNote(handle: RunHandle): string {

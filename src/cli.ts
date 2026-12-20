@@ -2,7 +2,7 @@
 // factory CLI — the daily trigger runs `factory run`; everything else is
 // for humans operating the factory.
 
-import { admissible, buildContext, buildWorker, candidateTasks, depsInputs, environmentInputs, goalInputs, implementIssues, log, openSet, reviewInputs, runEnvironmentPhase, runDepsPhase, runGoalPhase, runGroomPhase, runReviewPhase, runSecurityPhase, runSelector, runSimplifyPhase, selectorCandidates, securityInputs, simplifySkip, tick } from './controller.ts';
+import { admissible, buildContext, buildWorker, closeWorkers, candidateTasks, depsInputs, environmentInputs, goalInputs, implementIssues, log, openSet, reviewInputs, runEnvironmentPhase, runDepsPhase, runGoalPhase, runGroomPhase, runReviewPhase, runSecurityPhase, runSelector, runSimplifyPhase, selectorCandidates, securityInputs, simplifySkip, tick } from './controller.ts';
 import { loadBackportRule, loadConfig, loadDotEnv, loadPrinciples, loadVerification, projectRoot, repoSlug } from './config.ts';
 import { isEpic, isGroomed, needsGroom, verdict } from './groom.ts';
 import { acceptsIssues, configureGitHub, defaultBranchHead, freshGitHubToken, hasLabel } from './github.ts';
@@ -425,4 +425,4 @@ async function main(): Promise<void> {
 main().catch((err) => {
   console.error(`fatal: ${(err as Error).message}`);
   process.exitCode = 1;
-});
+}).finally(() => closeWorkers());

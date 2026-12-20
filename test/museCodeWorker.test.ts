@@ -224,6 +224,25 @@ describe('MuseCodeWorker with a fake SDK host', () => {
     expect(logs.some((l) => l.includes('review #9 names claude-opus-5-5') && l.includes('running muse-spark-1.3'))).toBe(true);
   });
 
+  it('a read-only session\'s host closes when its turn ends; close() ends any still open', async () => {
+    const host = fakeHost([async () => finishedResult('VERDICT: ready')]);
+    const w = worker(async () => host.client);
+    const groom = await w.start('Groom it', { name: 'factory-groom: #1' });
+    const result = await w.awaitResult(groom);
+    expect(result.status).toBe('FINISHED');
+    expect(host.closes()).toBe(1);
+    expect(await w.usage(groom.agentId)).toBeDefined();
+    await expect(w.continueRun(groom, 'more')).rejects.toThrow(/read-only/);
+    await w.done(groom);
+    expect(host.closes()).toBe(1);
+
+    const build = await w.start('Build it', { autoCreatePR: true, name: 'factory: #2 Build' });
+    await w.awaitResult(build);
+    expect(host.closes()).toBe(1);
+    await w.close();
+    expect(host.closes()).toBe(2);
+  });
+
   it('a run that never ends gets one wrap-up turn, then reports overBudget', async () => {
     const hanging = (_input: string, signal?: AbortSignal) => new Promise<MuseRunResultLike>((_res, rej) => {
       signal?.addEventListener('abort', () => rej(new DOMException('aborted', 'AbortError')));

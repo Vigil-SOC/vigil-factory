@@ -123,7 +123,23 @@ async function stampPrTrailers(repo: string, prUrl: string, trailers: string[], 
  * same commit and none can be handed a stale clone. Which runtime the agents
  * are is `worker.kind`; nothing downstream of this function knows.
  */
+/** Every worker this process built, so the CLI can close them on its way out. */
+const builtWorkers = new Set<CodingWorker>();
+
+/** Closes every worker built in this process (see CodingWorker.close). */
+export async function closeWorkers(): Promise<void> {
+  const all = [...builtWorkers];
+  builtWorkers.clear();
+  await Promise.all(all.map((w) => w.close?.().catch((err: Error) => log(`closing the worker failed: ${err.message}`))));
+}
+
 export async function buildWorker(config: FactoryConfig): Promise<CodingWorker> {
+  const worker = await buildWorkerOf(config);
+  builtWorkers.add(worker);
+  return worker;
+}
+
+async function buildWorkerOf(config: FactoryConfig): Promise<CodingWorker> {
   const { branch, sha } = await defaultBranchHead(repoSlug(config));
   log(`agents will start from ${branch} @ ${sha.slice(0, 8)} (worker: ${config.worker.kind})`);
   const common = {
