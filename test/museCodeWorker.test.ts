@@ -4,7 +4,7 @@ import { tmpdir } from 'node:os';
 import { resolve } from 'node:path';
 import { afterEach, beforeEach, describe, expect, it } from 'vitest';
 import {
-  MuseCodeWorker, museMachineNote, reasoningEffortOf, turnDurationMsOf, turnStatus, turnTerminalOf, usageFromMuse,
+  MuseCodeWorker, isMuseModel, museMachineNote, reasoningEffortOf, turnDurationMsOf, turnStatus, turnTerminalOf, usageFromMuse,
   type MuseClientLike, type MuseRunResultLike, type MuseSessionLike,
 } from '../src/museCodeWorker.ts';
 
@@ -57,6 +57,15 @@ describe('reasoningEffortOf', () => {
     expect(reasoningEffortOf({ id: 'm', params: { effort: 'turbo' } })).toBeUndefined();
     expect(reasoningEffortOf({ id: 'm', params: { thinking: 'true' } })).toBeUndefined();
     expect(reasoningEffortOf(null)).toBeUndefined();
+  });
+});
+
+describe('isMuseModel', () => {
+  it('knows Muse catalog ids from the models other runtimes run', () => {
+    expect(isMuseModel({ id: 'muse-spark-1.3' })).toBe(true);
+    expect(isMuseModel({ id: 'claude-opus-5-5', params: { effort: 'medium' } })).toBe(false);
+    expect(isMuseModel({ id: 'grok-4.7' })).toBe(false);
+    expect(isMuseModel(null)).toBe(false);
   });
 });
 
@@ -192,6 +201,27 @@ describe('MuseCodeWorker with a fake SDK host', () => {
     const helper = git(['config', 'credential.helper'], resolve(workRoot, handle.agentId));
     expect(helper).toContain(tokenFile);
     expect((await w.awaitResult(handle)).prUrl).toBe('https://github.com/o/r/pull/8');
+  });
+
+  it('a run whose phase names a model Muse does not serve runs the worker\'s own', async () => {
+    const host = fakeHost([async () => finishedResult('Reviewed.')]);
+    const models: string[] = [];
+    const client: MuseClientLike = {
+      async startSession() {
+        const s = await host.client.startSession({ workspaceRoot: workRoot });
+        return { ...s, run: s.run.bind(s), async setModel(sel: { modelId: string }) { models.push(sel.modelId); } };
+      },
+      close: host.client.close,
+    };
+    const logs: string[] = [];
+    const w = new MuseCodeWorker({
+      bin: 'muse', repoUrl: REPO_URL, startingRef: head, model: { id: 'muse-spark-1.3', params: { effort: 'high' } },
+      maxRunMinutes: 90, workRoot, ghToken: null, spawnClient: async () => client, log: (m) => logs.push(m),
+    });
+    await w.start('Review it', { name: 'review #9', model: { id: 'claude-opus-5-5', params: { effort: 'medium' } } });
+    await w.start('Groom it', { name: 'groom #10', model: { id: 'muse-ember-1.1' } });
+    expect(models).toEqual(['muse-spark-1.3', 'muse-ember-1.1']);
+    expect(logs.some((l) => l.includes('review #9 names claude-opus-5-5') && l.includes('running muse-spark-1.3'))).toBe(true);
   });
 
   it('a run that never ends gets one wrap-up turn, then reports overBudget', async () => {

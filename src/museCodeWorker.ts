@@ -231,6 +231,14 @@ export function museMachineNote(opts: { repoUrl: string; ref: string | null; bra
 }
 
 const sleep = (ms: number) => new Promise<void>((res) => setTimeout(res, ms));
+
+/** Whether a model is one Muse Code serves. Every Muse catalog id is `muse-…`;
+ *  the ids a phase may name for another runtime (`claude-opus-5-5` as
+ *  review.model, `grok-4.7` as Cursor's default) are not, and a Muse host
+ *  rejects them with "runtime effective model is unavailable". */
+export function isMuseModel(model: ModelSpec | null | undefined): boolean {
+  return !!model && model.id.startsWith('muse-');
+}
 /** An installation token lasts an hour; refresh well inside it. */
 const TOKEN_REFRESH_INTERVAL_MS = 40 * 60_000;
 
@@ -343,6 +351,16 @@ export class MuseCodeWorker implements CodingWorker {
     return 'muse serve host started and closed; META_API_KEY is set';
   }
 
+  /** The model a run gets: the one its phase names (a review's, an epic
+   *  groom's) when Muse serves it, else this worker's own. A phase model meant
+   *  for another runtime is said once per run, not failed on. */
+  private modelFor(requested: ModelSpec | undefined, name?: string): ModelSpec | null {
+    if (!requested) return this.opts.model;
+    if (isMuseModel(requested)) return requested;
+    if (name) this.log(`${name} names ${requested.id}, which Muse Code does not serve; running ${this.opts.model?.id ?? "the host's default model"}`);
+    return this.opts.model;
+  }
+
   /** Waits for a place among the sessions this machine runs at once. */
   private async enterTurn(name: string): Promise<void> {
     if (this.turns.tryEnter()) return;
@@ -398,7 +416,7 @@ export class MuseCodeWorker implements CodingWorker {
     try {
       client = await this.spawnClient();
       sdkSession = await client.startSession({ workspaceRoot: prepared.workspace, approvalMode: 'allowAll' });
-      const model = opts.model ?? this.opts.model;
+      const model = this.modelFor(opts.model, opts.name ?? sessionId);
       if (model) {
         await sdkSession.setModel?.({ modelId: model.id });
         const effort = reasoningEffortOf(model);
@@ -416,7 +434,7 @@ export class MuseCodeWorker implements CodingWorker {
       name: opts.name,
       branch: prepared.branch,
       prUrl: prepared.prUrl,
-      model: opts.model ?? this.opts.model,
+      model: this.modelFor(opts.model),
       expectsPr: prepared.expectsPr,
       usage: [],
     };
