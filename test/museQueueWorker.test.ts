@@ -24,6 +24,10 @@ function deployment() {
   const remote = mkdtempSync(resolve(tmpdir(), 'factory-queue-remote-'));
   git(['init', '--bare', '-b', 'main'], remote);
   git(['init', '-b', 'main'], root);
+  // The worker commits in this repo too; a CI runner has no identity of its
+  // own for git to fall back on.
+  git(['config', 'user.name', 'Tester'], root);
+  git(['config', 'user.email', 't@example.com'], root);
   writeFileSync(resolve(root, 'factory.config.json'), '{}\n');
   git(['-c', 'user.name=Tester', '-c', 'user.email=t@example.com', 'add', '.'], root);
   git(['-c', 'user.name=Tester', '-c', 'user.email=t@example.com', 'commit', '-m', 'init'], root);
