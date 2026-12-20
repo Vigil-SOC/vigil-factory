@@ -201,7 +201,10 @@ META_API_KEY=...        # the runner's Muse auth; add it by hand, as with GH_TOK
 manifest. `tick.sh` runs the `muse` model from `worker.models` (`muse-spark-1.3`) unless
 `FACTORY_MODEL` names another. With GitHub App auth the agents get the same refreshed
 installation tokens as on Claude Code, and never the App's private key. The babysitter
-still runs on `claude`. Remove `FACTORY_WORKER` to go back to Claude Code.
+runs on Muse too (`muse exec`, `FACTORY_BABYSIT_MODEL`, default `muse-spark-1.3`);
+`FACTORY_BABYSIT_WORKER=claude-code` keeps it on Claude. With `FACTORY_BABYSIT_MERGES=0`
+a `gh` first on its PATH refuses `gh pr merge` and `gh pr review`, since `muse exec` has no
+`--disallowedTools`. Remove `FACTORY_WORKER` to go back to Claude Code.
 
 ## Sessions at once
 

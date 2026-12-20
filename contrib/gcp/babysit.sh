@@ -20,8 +20,8 @@ mkdir -p "$DIR"
 exec 9>"$DIR/.lock-gcp"
 flock -n 9 || exit 0
 
-# .env: GH_TOKEN for the merges, CLAUDE_CODE_OAUTH_TOKEN for the session. Same
-# parsing as tick.sh; real env wins.
+# .env: GH_TOKEN for the merges; CLAUDE_CODE_OAUTH_TOKEN, or META_API_KEY on
+# Muse, for the session. Same parsing as tick.sh; real env wins.
 while IFS= read -r line; do
   [[ "$line" =~ ^[[:space:]]*([A-Za-z_][A-Za-z0-9_]*)[[:space:]]*=(.*)$ ]] || continue
   key="${BASH_REMATCH[1]}"; value="${BASH_REMATCH[2]}"
@@ -56,6 +56,36 @@ start_tick() {
 PROMPT="$ENGINE/contrib/babysit/prompt.md"; [[ -f "$ROOT/babysit.md" ]] && PROMPT="$ROOT/babysit.md"
 deny=(); [[ "${FACTORY_BABYSIT_MERGES:-1}" == 0 ]] && deny=(--disallowedTools "Bash(gh pr merge:*)" "Bash(gh pr review:*)")
 
+# The session runs on the agents' runtime: Muse Code when .env picks the
+# muse-code worker, else Claude Code. FACTORY_BABYSIT_WORKER overrides it.
+runtime="${FACTORY_BABYSIT_WORKER:-${FACTORY_WORKER:-claude-code}}"
+if [[ "$runtime" == muse-code ]]; then
+  # `muse exec` has no --disallowedTools: with merges off, a gh first on the
+  # session's PATH refuses the two subcommands instead.
+  if [[ "${FACTORY_BABYSIT_MERGES:-1}" == 0 ]]; then
+    shim="$DIR/.bin"; mkdir -p "$shim"
+    cat > "$shim/gh" <<SHIM
+#!/bin/sh
+case "\$1 \${2:-}" in
+  "pr merge"|"pr review") echo "gh \$1 \$2: merging and approving are off for this babysitter (FACTORY_BABYSIT_MERGES=0)" >&2; exit 1 ;;
+esac
+exec $(command -v gh) "\$@"
+SHIM
+    chmod 755 "$shim/gh"
+    export PATH="$shim:$PATH"
+  fi
+  run_session() {
+    local file="$DIR/.prompt-gcp.md"
+    printf '%s\n' "$prompt" > "$file"
+    "${FACTORY_MUSE_BIN:-$HOME/.local/bin/muse}" exec --prompt-file "$file" \
+      --model "${FACTORY_BABYSIT_MODEL:-muse-spark-1.3}" --effort medium --yolo
+  }
+else
+  run_session() {
+    claude -p "$prompt" --model opus --effort medium --dangerously-skip-permissions ${deny[@]+"${deny[@]}"}
+  }
+fi
+
 prompt="$(sed \
   -e "s|{{CONTRIB}}|$CONTRIB|g" \
   -e "s|{{TICK_HOW}}|\`$CONTRIB/gcp/tick.sh\` under cron on this GCP host (it runs \`$CONTRIB/update.sh\` first)|g" \
@@ -66,15 +96,15 @@ prompt="$(sed \
   "$PROMPT")"
 
 LOG="$DIR/pass-gcp-$(date -u +%Y%m%dT%H%MZ).log"
-echo "[$(date -u +%FT%TZ)] babysit pass start → $LOG" >> telemetry/launchd.log
-claude -p "$prompt" --model opus --effort medium --dangerously-skip-permissions ${deny[@]+"${deny[@]}"} > "$LOG" 2>&1
+echo "[$(date -u +%FT%TZ)] babysit pass start ($runtime) → $LOG" >> telemetry/launchd.log
+run_session > "$LOG" 2>&1
 rc=$?
 echo "[$(date -u +%FT%TZ)] babysit pass end rc=$rc → $LOG" >> telemetry/launchd.log
 if (( rc != 0 )) || [[ ! -s "$LOG" ]]; then
   dispatched="no tick was started"
   if ! live_tick; then start_tick; dispatched="a tick was started anyway"; fi
   "$ENGINE/contrib/babysit/alert.sh" "babysitter pass failed" \
-    "claude exited $rc; nothing was merged and $dispatched this pass. Log: $LOG"
+    "$runtime session exited $rc; nothing was merged and $dispatched this pass. Log: $LOG"
 fi
 find "$DIR" -name 'pass-gcp-*.log' -mtime +14 -delete
 exit $rc
