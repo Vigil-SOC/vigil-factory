@@ -32,6 +32,7 @@
 // claude-code's `--dangerously-skip-permissions` and of the latitude a Cursor
 // agent has in its VM. Run it somewhere you would let an agent run.
 
+import { execFile } from 'node:child_process';
 import { randomUUID } from 'node:crypto';
 import { chmodSync, mkdirSync, writeFileSync } from 'node:fs';
 import { resolve } from 'node:path';
@@ -131,7 +132,25 @@ export interface MuseCodeWorkerOptions {
   /** Spawns the SDK host. Injectable for tests; the default spawns a real
    *  `muse serve` host. */
   spawnClient?: (bin: string) => Promise<MuseClientLike>;
+  /** The Meta-account login `muse` would use when META_API_KEY is unset: a
+   *  line from `muse usage`, or null when no account is logged in. Injectable
+   *  for tests; the default runs `<bin> usage`. */
+  readAccount?: (bin: string) => Promise<string | null>;
   log?: (msg: string) => void;
+}
+
+/** `muse usage` without META_API_KEY: its first line when a Meta account is
+ *  logged in, null when none is (or `muse` cannot say). */
+export function readMuseAccount(bin: string): Promise<string | null> {
+  const env: NodeJS.ProcessEnv = { ...process.env };
+  delete env['META_API_KEY'];
+  return new Promise((res) => {
+    execFile(bin, ['usage'], { env, timeout: 20_000 }, (err, stdout, stderr) => {
+      const text = `${stdout}\n${stderr}`.trim();
+      if (err || /not logged in/i.test(text)) return res(null);
+      res(text.split('\n').find((l) => l.trim())?.trim().slice(0, 160) ?? 'logged in');
+    });
+  });
 }
 
 /** One `session.run` invocation. */
@@ -336,9 +355,10 @@ export class MuseCodeWorker implements CodingWorker {
    * Verify the binary runs before any clone is made: spawn a `muse serve`
    * host and close it again, so a missing binary or a host that cannot start
    * fails here with the host's own error rather than mid-run. Then auth: the
-   * runner's path is `META_API_KEY`. A login the SDK can use is the other
-   * path; this worker does not probe for a login file, because the SDK
-   * documents none to probe for, so without the key it fails fast and says so.
+   * runner's path is either `META_API_KEY` or a Meta account logged in with
+   * `muse login`. The two are billed differently: the key's API team pays per
+   * use, the account spends its subscription allowance, and the key wins
+   * whenever it is set. So the log says which one this run spends.
    */
   async check(): Promise<string> {
     let client: MuseClientLike;
@@ -350,12 +370,16 @@ export class MuseCodeWorker implements CodingWorker {
       );
     }
     await client.close().catch(() => {});
-    if (!process.env['META_API_KEY']) {
+    if (process.env['META_API_KEY']) {
+      return "muse serve host started and closed; META_API_KEY is set, so runs are billed to that API key's team, not a Meta account's subscription";
+    }
+    const account = await (this.opts.readAccount ?? readMuseAccount)(this.opts.bin);
+    if (!account) {
       throw new Error(
-        'MuseCodeWorker: no auth for the Muse Code host: META_API_KEY is not set, and no login the SDK can use was established (the SDK documents no login file to probe for). Set META_API_KEY for the runner.',
+        'MuseCodeWorker: no auth for the Muse Code host: META_API_KEY is not set and no Meta account is logged in. Run `muse login` as this user to spend a Meta account\'s subscription, or set META_API_KEY to bill an API team.',
       );
     }
-    return 'muse serve host started and closed; META_API_KEY is set';
+    return `muse serve host started and closed; Meta account logged in, so runs spend its subscription (${account})`;
   }
 
   /** The model a run gets: the one its phase names (a review's, an epic

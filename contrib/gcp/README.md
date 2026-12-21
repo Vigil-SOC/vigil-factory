@@ -193,8 +193,14 @@ re-run `setup.sh` (or `provision.sh`):
 
 ```bash
 FACTORY_WORKER=muse-code
-META_API_KEY=...        # the runner's Muse auth; add it by hand, as with GH_TOKEN
 ```
+
+Then log the host's user in to a Meta account: `~/.local/bin/muse login`, and approve
+the code it prints in a browser. Runs then spend that account's Muse subscription,
+the allowance muse.ai shows (`muse usage` prints it). `META_API_KEY` is the other way in:
+it bills the key's dev.meta.ai API team per use, up to that team's monthly spend limit,
+and **it always wins over the login**, so leave it out of `.env` unless the API team is
+the one to pay. The tick log's `muse-code worker:` line says which of the two a tick spends.
 
 `setup.sh` then installs `muse` in `~/.local/bin`: the release on Meta's stable channel
 (`FACTORY_MUSE_VERSION` pins another), checked against the SHA-256 in that release's

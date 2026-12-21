@@ -272,15 +272,28 @@ describe('MuseCodeWorker with a fake SDK host', () => {
     await expect(w.awaitResult(handle)).rejects.toThrow();
   });
 
-  it('check proves the host starts and names the missing auth', async () => {
+  it('check proves the host starts and says which auth pays', async () => {
     const host = fakeHost([async () => finishedResult('')]);
     process.env['META_API_KEY'] = 'test-key';
     const w = worker(async () => host.client);
-    await expect(w.check()).resolves.toMatch(/META_API_KEY is set/);
+    await expect(w.check()).resolves.toMatch(/META_API_KEY is set, so runs are billed to that API key's team/);
     expect(host.closes()).toBe(1);
 
     delete process.env['META_API_KEY'];
-    await expect(w.check()).rejects.toThrow(/META_API_KEY is not set/);
+    const loggedOut = new MuseCodeWorker({
+      bin: 'muse', repoUrl: REPO_URL, startingRef: head, model: null, maxRunMinutes: 90, workRoot, ghToken: null,
+      spawnClient: async () => host.client, readAccount: async () => null,
+    });
+    await expect(loggedOut.check()).rejects.toThrow(/no Meta account is logged in/);
+
+    const accounts: string[] = [];
+    const loggedIn = new MuseCodeWorker({
+      bin: 'muse', repoUrl: REPO_URL, startingRef: head, model: null, maxRunMinutes: 90, workRoot, ghToken: null,
+      spawnClient: async () => host.client,
+      readAccount: async (bin) => { accounts.push(bin); return 'Muse Pro: 61% of this month left'; },
+    });
+    await expect(loggedIn.check()).resolves.toMatch(/Meta account logged in, so runs spend its subscription \(Muse Pro: 61% of this month left\)/);
+    expect(accounts).toEqual(['muse']);
 
     const broken = worker(async () => { throw new Error('spawn ENOENT'); });
     process.env['META_API_KEY'] = 'test-key';
