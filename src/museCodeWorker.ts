@@ -41,6 +41,7 @@ import { MuseClient } from '@muse-code/sdk';
 import {
   Gate, prUrlIn, sumUsage,
 } from './claudeCodeWorker.ts';
+import { headroomWait, type SubscriptionUsage } from './claudeCodeWorker.ts';
 import { GITHUB_APP_SECRET_ENV_VARS } from './githubApp.ts';
 import { findDocker, findGh, installBin, machinePaths, type MachinePaths } from './localMachine.ts';
 import { branchPushed, headBranch, prepareLocalWorkspace, sweepWorkspaces } from './localWorkspace.ts';
@@ -136,7 +137,45 @@ export interface MuseCodeWorkerOptions {
    *  line from `muse usage`, or null when no account is logged in. Injectable
    *  for tests; the default runs `<bin> usage`. */
   readAccount?: (bin: string) => Promise<string | null>;
+  /** No session starts while a Meta account's usage window is at this percent
+   *  or past it, as on the claude-code worker: it waits for the reset, since
+   *  a turn started then fails at once with 429 and spends a hand-back or a
+   *  groom. Null: never wait. Ignored when META_API_KEY bills an API team. */
+  pauseAtUsagePercent?: number | null;
+  /** The account's usage windows; injectable for tests. Null when unreadable. */
+  readUsage?: (bin: string) => Promise<SubscriptionUsage | null>;
   log?: (msg: string) => void;
+}
+
+/** `muse usage --json` as windows, without META_API_KEY: the Meta account's
+ *  five-hour and weekly allowance. Null when no account is logged in or
+ *  `muse` cannot say. */
+export function readMuseUsage(bin: string): Promise<SubscriptionUsage | null> {
+  const env: NodeJS.ProcessEnv = { ...process.env };
+  delete env['META_API_KEY'];
+  return new Promise((res) => {
+    execFile(bin, ['usage', '--json'], { env, timeout: 20_000 }, (err, stdout) => {
+      if (err) return res(null);
+      try {
+        res(parseMuseUsage(JSON.parse(stdout)));
+      } catch {
+        res(null);
+      }
+    });
+  });
+}
+
+/** `muse usage --json`'s allowance as windows; null when it holds none. */
+export function parseMuseUsage(json: unknown): SubscriptionUsage | null {
+  const allowance = (json as { allowance?: Record<string, { usedPercent?: unknown; resetsAtMs?: unknown } | null> } | null)?.allowance;
+  if (!allowance) return null;
+  const windows: SubscriptionUsage = [];
+  for (const [key, name] of [['window', 'five-hour'], ['weekly', 'weekly']] as const) {
+    const w = allowance[key];
+    if (!w || typeof w.usedPercent !== 'number') continue;
+    windows.push({ name, utilization: w.usedPercent, resetsAt: typeof w.resetsAtMs === 'number' ? w.resetsAtMs : null });
+  }
+  return windows.length ? windows : null;
 }
 
 /** `muse usage` without META_API_KEY: its first line when a Meta account is
@@ -272,6 +311,7 @@ export class MuseCodeWorker implements CodingWorker {
   private readonly machine: MachinePaths;
   private currentGhToken: string | null;
   private tokenRefresher: NodeJS.Timeout | null = null;
+  private headroom: Promise<void> | null = null;
 
   constructor(private readonly opts: MuseCodeWorkerOptions) {
     const m = opts.repoUrl.match(/github\.com[/:]([^/]+)\/([^/.]+)/);
@@ -392,8 +432,33 @@ export class MuseCodeWorker implements CodingWorker {
     return this.opts.model;
   }
 
+  /**
+   * Resolves once a session may start: at once, unless the Meta account's
+   * usage is at `pauseAtUsagePercent` or past it; then at a minute past the
+   * reset. One wait is shared by every session that asks meanwhile.
+   */
+  private awaitHeadroom(): Promise<void> {
+    this.headroom ??= this.waitForHeadroom().finally(() => { this.headroom = null; });
+    return this.headroom;
+  }
+
+  private async waitForHeadroom(): Promise<void> {
+    const pauseAt = this.opts.pauseAtUsagePercent ?? null;
+    if (pauseAt === null || process.env['META_API_KEY']) return;
+    for (;;) {
+      const usage = await (this.opts.readUsage ?? readMuseUsage)(this.opts.bin);
+      if (!usage) return;
+      const wait = headroomWait(usage, pauseAt, Date.now());
+      if (!wait) return;
+      const windows = wait.full.map((w) => `${w.name} ${w.utilization}%`).join(', ');
+      this.log(`Muse subscription usage at ${windows} (pausing at ${pauseAt}%): no session starts until ${new Date(wait.untilMs).toISOString()}`);
+      await sleep(wait.untilMs - Date.now() + 60_000);
+    }
+  }
+
   /** Waits for a place among the sessions this machine runs at once. */
   private async enterTurn(name: string): Promise<void> {
+    await this.awaitHeadroom();
     if (this.turns.tryEnter()) return;
     this.log(`${this.turns.size} muse sessions running, the machine's limit${this.turns.waiting ? `, and ${this.turns.waiting} waiting` : ''}; ${name} waits for one to end`);
     return this.turns.enter();

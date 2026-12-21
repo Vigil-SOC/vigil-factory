@@ -192,6 +192,7 @@ async function buildWorkerOf(config: FactoryConfig): Promise<CodingWorker> {
         ghToken: useAppAuth ? await freshGitHubToken(repo) : githubTokenForAgents(),
         ...(useAppAuth ? { resolveGhToken: () => freshGitHubToken(repo) } : {}),
         maxSessions: config.worker.localMaxSessions ?? 1,
+        pauseAtUsagePercent: config.worker.pauseAtUsagePercent ?? null,
       });
       const checked = await worker.check();
       const pushAuth = useAppAuth

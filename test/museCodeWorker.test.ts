@@ -2,9 +2,9 @@ import { execFileSync } from 'node:child_process';
 import { mkdtempSync, readFileSync, statSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { resolve } from 'node:path';
-import { afterEach, beforeEach, describe, expect, it } from 'vitest';
+import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import {
-  MuseCodeWorker, isMuseModel, museMachineNote, reasoningEffortOf, turnDurationMsOf, turnStatus, turnTerminalOf, usageFromMuse,
+  MuseCodeWorker, isMuseModel, museMachineNote, parseMuseUsage, reasoningEffortOf, turnDurationMsOf, turnStatus, turnTerminalOf, usageFromMuse,
   type MuseClientLike, type MuseRunResultLike, type MuseSessionLike,
 } from '../src/museCodeWorker.ts';
 
@@ -222,6 +222,44 @@ describe('MuseCodeWorker with a fake SDK host', () => {
     await w.start('Groom it', { name: 'groom #10', model: { id: 'muse-ember-1.1' } });
     expect(models).toEqual(['muse-spark-1.3', 'muse-ember-1.1']);
     expect(logs.some((l) => l.includes('review #9 names claude-opus-5-5') && l.includes('running muse-spark-1.3'))).toBe(true);
+  });
+
+  it('no session starts while the Meta account\'s usage window is full; it waits for the reset', async () => {
+    vi.useFakeTimers({ toFake: ['setTimeout', 'Date'] });
+    try {
+      const host = fakeHost([async () => finishedResult('VERDICT: ready'), async () => finishedResult('VERDICT: ready')]);
+      const now = Date.now();
+      const reads: number[] = [];
+      const usage = [
+        [{ name: 'five-hour', utilization: 104, resetsAt: now + 60 * 60_000 }, { name: 'weekly', utilization: 34, resetsAt: now + 6 * 86_400_000 }],
+        [{ name: 'five-hour', utilization: 0, resetsAt: now + 5 * 60 * 60_000 }, { name: 'weekly', utilization: 34, resetsAt: now + 6 * 86_400_000 }],
+      ];
+      const logs: string[] = [];
+      delete process.env['META_API_KEY'];
+      const w = new MuseCodeWorker({
+        bin: 'muse', repoUrl: REPO_URL, startingRef: head, model: null, maxRunMinutes: 90, workRoot, ghToken: null,
+        spawnClient: async () => host.client, log: (m) => logs.push(m), pauseAtUsagePercent: 90,
+        readUsage: async () => { reads.push(Date.now()); return usage[Math.min(reads.length - 1, 1)]!; },
+      });
+      let started = false;
+      const groom = w.start('Groom it', { name: 'factory-groom: #1' }).then((h) => { started = true; return h; });
+      await vi.advanceTimersByTimeAsync(30 * 60_000);
+      expect(started).toBe(false);
+      expect(logs.some((l) => /five-hour 104% \(pausing at 90%\): no session starts until/.test(l))).toBe(true);
+      await vi.advanceTimersByTimeAsync(31 * 60_000);
+      expect((await w.awaitResult(await groom)).status).toBe('FINISHED');
+      expect(reads).toHaveLength(2);
+      expect(reads[1]! - now).toBeGreaterThanOrEqual(61 * 60_000);
+    } finally {
+      vi.useRealTimers();
+    }
+  });
+
+  it('reads muse usage --json as windows', () => {
+    expect(parseMuseUsage({ schemaVersion: 1, allowance: { tier: 'Muse Code Everyday Usage', window: { usedPercent: 104, resetsAtMs: 1797848205000 }, weekly: { usedPercent: 34, resetsAtMs: 1798416000000 } } }))
+      .toEqual([{ name: 'five-hour', utilization: 104, resetsAt: 1797848205000 }, { name: 'weekly', utilization: 34, resetsAt: 1798416000000 }]);
+    expect(parseMuseUsage({ allowance: null, reason: 'not logged in' })).toBeNull();
+    expect(parseMuseUsage({ allowance: { tier: 'x' } })).toBeNull();
   });
 
   it('a read-only session\'s host closes when its turn ends; close() ends any still open', async () => {
