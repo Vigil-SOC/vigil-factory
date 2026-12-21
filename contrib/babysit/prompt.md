@@ -64,7 +64,9 @@ checklist:
   no groomed issue left is fine — the factory idles by design.)
 - Grooming stalled while ungroomed issues remain.
 - Runs all failing the same way: a lost login, the usage gate pausing for hours
-  (`worker.pauseAtUsagePercent`), `claude` not found, a full disk.
+  (`worker.pauseAtUsagePercent`), `claude` not found, a full disk (`df -h /` and
+  `tail -20 telemetry/prune.log`; if `/` is under pressure on a GCP host, run
+  `{{CONTRIB}}/gcp/prune.sh --pressure` rather than ad-hoc `docker system prune`).
 - The tick itself ending rc≠0, or the launchd job not having started a tick for over
   four hours.
 
