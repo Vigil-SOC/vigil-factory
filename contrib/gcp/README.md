@@ -185,6 +185,40 @@ filled in. It merges the factory's PRs with the VM's `GH_TOKEN`, starts a tick t
 Its pass logs are `telemetry/babysit/pass-gcp-*.log`. A Mac babysitter and this one may
 run at once: merging an already-merged PR is a no-op, and each keeps its own journal.
 
+## The Muse Code worker
+
+A host can run its agents on Muse Code instead of Claude Code, for example while the
+Claude subscription is out of usage. Put these in `~/vigil-factory/.env` on the host and
+re-run `setup.sh` (or `provision.sh`):
+
+```bash
+FACTORY_WORKER=muse-code
+```
+
+Then log the host's user in to a Meta account: `~/.local/bin/muse login`, and approve
+the code it prints in a browser. Runs then spend that account's Muse subscription,
+the allowance muse.ai shows (`muse usage` prints it). `META_API_KEY` is the other way in:
+it bills the key's dev.meta.ai API team per use, up to that team's monthly spend limit,
+and **it always wins over the login**, so leave it out of `.env` unless the API team is
+the one to pay. The tick log's `muse-code worker:` line says which of the two a tick spends.
+
+`setup.sh` then installs `muse` in `~/.local/bin`: the release on Meta's stable channel
+(`FACTORY_MUSE_VERSION` pins another), checked against the SHA-256 in that release's
+manifest. `tick.sh` runs the `muse` model from `worker.models` (`muse-spark-1.3`) unless
+`FACTORY_MODEL` names another. With GitHub App auth the agents get the same refreshed
+installation tokens as on Claude Code, and never the App's private key. The babysitter
+runs on Muse too (`muse exec`, `FACTORY_BABYSIT_MODEL`, default `muse-spark-1.3`);
+`FACTORY_BABYSIT_WORKER=claude-code` keeps it on Claude. With `FACTORY_BABYSIT_MERGES=0`
+a `gh` first on its PATH refuses `gh pr merge` and `gh pr review`, since `muse exec` has no
+`--disallowedTools`. Remove `FACTORY_WORKER` to go back to Claude Code.
+
+## How often it ticks
+
+Every two hours at :47 by default. `FACTORY_TICK_SCHEDULE` in `.env` (a cron schedule,
+such as `47 * * * *` for hourly) changes it at the next `setup.sh`. A tick still running
+when the next is due makes that one skip, so ticking more often only adds work when
+ticks finish inside the interval.
+
 ## Sessions at once
 
 A plain `npm run factory -- run` anywhere gets one Claude Code session at a time

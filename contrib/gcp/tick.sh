@@ -52,11 +52,19 @@ elif [[ -z "${GH_TOKEN:-}" ]]; then
   exit 3
 fi
 
-export FACTORY_WORKER=claude-code
-# worker.model is Grok (a Cursor model); Claude Code runs the Opus alternative.
-# FACTORY_MODEL, FACTORY_MAX_JOBS and FACTORY_MAX_SESSIONS in .env change these
-# three without touching this file.
-export FACTORY_MODEL="${FACTORY_MODEL:-opus}"
+# claude-code unless .env names another local worker (FACTORY_WORKER=muse-code).
+export FACTORY_WORKER="${FACTORY_WORKER:-claude-code}"
+# worker.model is Grok (a Cursor model); each local worker runs its own
+# alternative from worker.models. FACTORY_MODEL, FACTORY_MAX_JOBS and
+# FACTORY_MAX_SESSIONS in .env change these without touching this file.
+case "$FACTORY_WORKER" in
+  muse-code)
+    export FACTORY_MODEL="${FACTORY_MODEL:-muse}"
+    # setup.sh installs it here; META_API_KEY in .env is its auth.
+    export FACTORY_MUSE_BIN="${FACTORY_MUSE_BIN:-$HOME/.local/bin/muse}" ;;
+  *)
+    export FACTORY_MODEL="${FACTORY_MODEL:-opus}" ;;
+esac
 # The subscription, not the Cursor budget, pays for these: run twice the jobs.
 export FACTORY_MAX_JOBS="${FACTORY_MAX_JOBS:-6}"
 # Claude Code sessions at once. The host is sized for it (e2-standard-16, 64 GB).

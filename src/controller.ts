@@ -30,11 +30,13 @@
 
 import { resolve } from 'node:path';
 import type { CodingWorker, CurrentRun, DepsRecord, EnvRecord, GoalRecord, GroomRecord, ReviewRecord, RunHandle, RunRecord, RunResult, SecurityRecord, SimplifyRecord, Task, TokenUsage } from './types.ts';
-import { agentCredentials, backportLabelOn, claudeBin, epicGroomModel, githubTokenForAgents, goalModel, operatorLogin, reviewModel, loadBackportRule, loadConfig, loadDotEnv, loadPrinciples, loadVerification, projectRoot, repoSlug, requireCursorApiKey, type FactoryConfig } from './config.ts';
+import { agentCredentials, backportLabelOn, claudeBin, epicGroomModel, githubTokenForAgents, goalModel, museBin, operatorLogin, reviewModel, loadBackportRule, loadConfig, loadDotEnv, loadPrinciples, loadVerification, projectRoot, repoSlug, requireCursorApiKey, type FactoryConfig } from './config.ts';
 import { RunBudgetExceeded } from './types.ts';
 import { appendTrailers, attributionTrailers, isPartialSliceBody, resolveRequester, type Attribution, type AttributionTask } from './attribution.ts';
 import { CursorWorker } from './worker.ts';
 import { ClaudeCodeWorker } from './claudeCodeWorker.ts';
+import { MuseCodeWorker } from './museCodeWorker.ts';
+import { MuseQueueWorker } from './museQueueWorker.ts';
 import { GitHubIssueSource } from './workSource.ts';
 import { FactoryState, ownPrs } from './state.ts';
 import { Telemetry } from './telemetry.ts';
@@ -121,7 +123,23 @@ async function stampPrTrailers(repo: string, prUrl: string, trailers: string[], 
  * same commit and none can be handed a stale clone. Which runtime the agents
  * are is `worker.kind`; nothing downstream of this function knows.
  */
+/** Every worker this process built, so the CLI can close them on its way out. */
+const builtWorkers = new Set<CodingWorker>();
+
+/** Closes every worker built in this process (see CodingWorker.close). */
+export async function closeWorkers(): Promise<void> {
+  const all = [...builtWorkers];
+  builtWorkers.clear();
+  await Promise.all(all.map((w) => w.close?.().catch((err: Error) => log(`closing the worker failed: ${err.message}`))));
+}
+
 export async function buildWorker(config: FactoryConfig): Promise<CodingWorker> {
+  const worker = await buildWorkerOf(config);
+  builtWorkers.add(worker);
+  return worker;
+}
+
+async function buildWorkerOf(config: FactoryConfig): Promise<CodingWorker> {
   const { branch, sha } = await defaultBranchHead(repoSlug(config));
   log(`agents will start from ${branch} @ ${sha.slice(0, 8)} (worker: ${config.worker.kind})`);
   const common = {
@@ -161,6 +179,42 @@ export async function buildWorker(config: FactoryConfig): Promise<CodingWorker> 
           ? 'push with GH_TOKEN'
           : "push with this machine's own git/gh login";
       log(`claude-code worker: ${version}; agents ${pushAuth}`);
+      return worker;
+    }
+    case 'muse-code': {
+      const repo = repoSlug(config);
+      const useAppAuth = hasGitHubAppAuth();
+      const worker = new MuseCodeWorker({
+        ...common,
+        maxRunMinutes: config.worker.localMaxRunMinutes ?? config.worker.maxRunMinutes,
+        bin: museBin(config),
+        workRoot: resolve(projectRoot, config.telemetryDir, 'workspaces'),
+        ghToken: useAppAuth ? await freshGitHubToken(repo) : githubTokenForAgents(),
+        ...(useAppAuth ? { resolveGhToken: () => freshGitHubToken(repo) } : {}),
+        maxSessions: config.worker.localMaxSessions ?? 1,
+        pauseAtUsagePercent: config.worker.pauseAtUsagePercent ?? null,
+      });
+      const checked = await worker.check();
+      const pushAuth = useAppAuth
+        ? 'push with GitHub App installation tokens'
+        : githubTokenForAgents()
+          ? 'push with GH_TOKEN'
+          : "push with this machine's own git/gh login";
+      log(`muse-code worker: ${checked}; agents ${pushAuth}`);
+      return worker;
+    }
+    case 'muse-queue': {
+      // A queue, not a runtime: nothing here runs the work. The worker writes
+      // it into queue/ under the deployment root for a Muse agent in session
+      // to drain; see museQueueWorker.ts.
+      const worker = new MuseQueueWorker({
+        repoUrl: config.repo.url,
+        startingRef: sha,
+        projectRoot,
+        queuePollMinutes: config.worker.queuePollMinutes ?? 5,
+      });
+      const checked = await worker.check();
+      log(`muse-queue worker: ${checked}; poll window ${config.worker.queuePollMinutes ?? 5} minutes`);
       return worker;
     }
     default: {

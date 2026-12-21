@@ -34,7 +34,7 @@ export interface RunHandle {
 }
 
 /** Which coding runtime the factory hands its prompts to. */
-export type WorkerKind = 'cursor' | 'claude-code';
+export type WorkerKind = 'cursor' | 'claude-code' | 'muse-code' | 'muse-queue';
 
 /**
  * The factory's own `maxRunMinutes` ran out. Distinct from a worker's terminal
@@ -80,9 +80,12 @@ export interface TokenUsage {
 }
 
 /**
- * The coding worker boundary. Two implementations: Cursor cloud agents
- * (worker.ts) and local Claude Code sessions (claudeCodeWorker.ts). The
- * controller sees only this.
+ * The coding worker boundary. Four implementations: Cursor cloud agents
+ * (worker.ts), local Claude Code sessions (claudeCodeWorker.ts), local Muse
+ * Code sessions over the Muse Session Protocol SDK (museCodeWorker.ts), and the
+ * handoff queue for the human-paced Muse agent in session (museQueueWorker.ts
+ * — a queue, not an autonomous runtime). The controller sees only
+ * this.
  */
 export interface CodingWorker {
   /** The commit every agent this worker launches starts from; null = whatever
@@ -110,6 +113,9 @@ export interface CodingWorker {
   /** The factory is finished with this agent and will send it nothing more: a
    *  local worker frees what the agent held, its container included. */
   done?(handle: RunHandle): Promise<void>;
+  /** The process is finished with this worker: a local worker whose agents
+   *  outlive their turns (a Muse host) ends them, so the tick can exit. */
+  close?(): Promise<void>;
 }
 
 export interface StartOptions {

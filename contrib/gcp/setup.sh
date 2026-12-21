@@ -62,6 +62,23 @@ if [[ "$(claude --version 2>/dev/null | awk '{print $1}')" != "$CLAUDE_VERSION" 
 fi
 grep -q 'HOME/.local/bin' "$HOME/.profile" 2>/dev/null || echo 'export PATH="$HOME/.local/bin:$PATH"' >> "$HOME/.profile"
 
+# Muse Code in ~/.local/bin/muse, when .env picks the muse-code worker: the
+# release on Meta's stable channel (FACTORY_MUSE_VERSION pins another), checked
+# against the SHA-256 in that release's manifest before it is installed.
+if grep -qE '^[[:space:]]*FACTORY_WORKER[[:space:]]*=[[:space:]]*"?muse-code' "$DIR/.env" 2>/dev/null; then
+  muse_version="${FACTORY_MUSE_VERSION:-$(curl -fsS https://api.meta.ai/muse-code/channels/muse-stable | jq -r .version)}"
+  # `muse --version` prints "Muse Code 1.5.1 (1.5.1-R11278.1)".
+  if ! muse --version 2>/dev/null | grep -qF "($muse_version)"; then
+    say "Muse Code $muse_version"
+    base="https://lookaside.facebook.com/lookaside/muse/download/?channel=muse&version=$muse_version"
+    sum="$(curl -fsS "$base&file=manifest.json" | jq -r '.artifacts.x86_linux.checksum')"
+    tmp="$(mktemp)"
+    curl -fsSL "$base&file=muse-x86-linux" -o "$tmp"
+    echo "$sum  $tmp" | sha256sum -c --quiet - || { rm -f "$tmp"; echo "== setup: Muse Code checksum mismatch; not installed" >&2; exit 1; }
+    install -m 755 "$tmp" "$HOME/.local/bin/muse"; rm -f "$tmp"
+  fi
+fi
+
 # The token for the clone, the fetches and the agents' pushes: GH_TOKEN in
 # .env, or a freshly minted GitHub App installation token when FACTORY_GH_APP_ID
 # is set and the engine is already installed. Nothing falls back to another login.
@@ -92,7 +109,11 @@ install_cron() {
   gcp="$(engine_scripts)" || return 0
   say "cron"
   mkdir -p "$DIR/telemetry"
-  local tick="47 */2 * * * $gcp/tick.sh >> $DIR/telemetry/cron.stdout.log 2>&1"
+  # FACTORY_TICK_SCHEDULE in .env (a cron schedule, e.g. "47 * * * *" for
+  # hourly) changes how often; a tick still running makes the next one skip.
+  local schedule
+  schedule="$(grep -E '^[[:space:]]*FACTORY_TICK_SCHEDULE[[:space:]]*=' "$DIR/.env" 2>/dev/null | tail -1 | cut -d= -f2- | tr -d "\"'")"
+  local tick="${schedule:-47 */2 * * *} $gcp/tick.sh >> $DIR/telemetry/cron.stdout.log 2>&1"
   # The babysitter every 90 minutes (cron has no 90-minute step: on the hour
   # every third hour, and at :30 of the hours between), merging what the
   # factory built and starting a tick if none runs. See contrib/gcp/babysit.sh.

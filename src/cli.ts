@@ -2,13 +2,13 @@
 // factory CLI — the daily trigger runs `factory run`; everything else is
 // for humans operating the factory.
 
-import { admissible, buildContext, buildWorker, candidateTasks, depsInputs, environmentInputs, goalInputs, implementIssues, log, openSet, reviewInputs, runEnvironmentPhase, runDepsPhase, runGoalPhase, runGroomPhase, runReviewPhase, runSecurityPhase, runSelector, runSimplifyPhase, selectorCandidates, securityInputs, simplifySkip, tick } from './controller.ts';
+import { admissible, buildContext, buildWorker, closeWorkers, candidateTasks, depsInputs, environmentInputs, goalInputs, implementIssues, log, openSet, reviewInputs, runEnvironmentPhase, runDepsPhase, runGoalPhase, runGroomPhase, runReviewPhase, runSecurityPhase, runSelector, runSimplifyPhase, selectorCandidates, securityInputs, simplifySkip, tick } from './controller.ts';
 import { loadBackportRule, loadConfig, loadDotEnv, loadPrinciples, loadVerification, projectRoot, repoSlug } from './config.ts';
 import { isEpic, isGroomed, needsGroom, verdict } from './groom.ts';
 import { acceptsIssues, configureGitHub, defaultBranchHead, freshGitHubToken, hasLabel } from './github.ts';
 import type { CodingWorker, CurrentRun } from './types.ts';
 
-const USAGE = `vigil-factory — thin software-factory control plane around Cursor cloud agents or local Claude Code
+const USAGE = `vigil-factory — thin software-factory control plane around Cursor cloud agents, local Claude Code, Muse Code, or the Muse handoff queue (see Workers in docs/how-it-works.md)
 
 Run it from the deployment: the directory holding factory.config.json and principles.md (or set
 FACTORY_ROOT). Where the engine is installed as a package, \`npx factory <command>\` is \`npm run factory -- <command>\`.
@@ -54,7 +54,8 @@ Usage:
   npm run factory -- abort [--issue N] Abandon stuck local pipelines — all of them, or just issue N's
                                        (cancels the runs if the worker still can).
 
-Environment: FACTORY_WORKER=cursor|claude-code overrides worker.kind for one invocation.
+Environment: FACTORY_WORKER=cursor|claude-code|muse-code|muse-queue overrides worker.kind for one invocation.
+             FACTORY_MUSE_BIN=<path> runs the muse-code worker with that muse executable.
              FACTORY_MODEL=<name> runs worker.models.<name> instead of worker.model.
              FACTORY_MAX_JOBS=<n> overrides maxConcurrentJobs.
              FACTORY_OPERATOR=<login> overrides identity.operator in Operator: trailers.
@@ -424,4 +425,4 @@ async function main(): Promise<void> {
 main().catch((err) => {
   console.error(`fatal: ${(err as Error).message}`);
   process.exitCode = 1;
-});
+}).finally(() => closeWorkers());
