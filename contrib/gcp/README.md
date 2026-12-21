@@ -81,6 +81,9 @@ checkout too, so two targets whose stacks bind the same ports will collide.
   `npm run factory -- run` with `FACTORY_WORKER=claude-code FACTORY_MODEL=opus
   FACTORY_MAX_JOBS=6`, as the Mac does. `FACTORY_MODEL`, `FACTORY_MAX_JOBS` and
   `FACTORY_MAX_SESSIONS` in the VM's `.env` change those.
+- `prune.sh`: hourly disk prune (`12 * * * *`), for cron or by hand. Reclaims
+  unused Docker images, anonymous volumes, build cache, finished workspaces, and
+  stale `/tmp` scratch under a host-wide `flock`, logging to `telemetry/prune.log`.
 
 ## GitHub credentials
 
@@ -164,7 +167,8 @@ cron jobs run as the operator and need none of that.
 - Read-only state: `cd ~/vigil-factory && npm run factory -- status`.
 - Logs: `telemetry/tick-gcp-<UTC timestamp>.log` per tick; `telemetry/launchd.log`
   (the name update.sh logs to on every host) for tick start/end, skips and updates;
-  `telemetry/cron.stdout.log` for anything cron itself caught.
+  `telemetry/prune.log` for hourly disk-prune passes; `telemetry/cron.stdout.log`
+  for anything cron itself caught.
 - Updating: automatic. Each tick's `update.sh` fast-forwards the checkout to the
   newest green commit on main. A checkout on another branch is left alone, so a host
   provisioned with `FACTORY_BRANCH=<branch>` goes back to main with a plain
@@ -184,6 +188,30 @@ filled in. It merges the factory's PRs with the VM's `GH_TOKEN`, starts a tick t
 (no notification here; read that file, or the journal in `telemetry/babysit/journal.md`).
 Its pass logs are `telemetry/babysit/pass-gcp-*.log`. A Mac babysitter and this one may
 run at once: merging an already-merged PR is a no-op, and each keeps its own journal.
+
+## Disk pruning
+
+`contrib/gcp/prune.sh` runs hourly at `:12` from cron (installed by `setup.sh`) so
+the 200 GB root disk does not fill up with leaked Docker images, anonymous volumes,
+build cache, old workspaces, or `/tmp` scratch. A host-wide lock
+(`/tmp/factory-prune.lock`) keeps multiple factories on the same VM from overlapping
+prune passes, and each pass appends a before/after summary to `telemetry/prune.log`.
+
+- **Normal mode (root disk `< 85%`):** prunes stopped containers older than 48h,
+  unused Docker images (dangling and tagged) older than 72h, unused anonymous Docker
+  volumes (never `docker volume prune -a`, so named volumes stay intact), BuildKit
+  cache older than 48h, `telemetry/workspaces/*` directories with no nested file
+  modified in the last 24h, and user-owned `/tmp` scratch older than 24h (preserving
+  `tmux-*`, `ssh-*`, `systemd-*`, and active sockets).
+- **Pressure mode (root disk `>= 85%`, `--pressure`, or `FACTORY_PRUNE_PRESSURE=1`):**
+  tightens retention to 24h for Docker images and 6h for build cache, workspaces, and
+  `/tmp` scratch, and purges `uv`, `pip`, and `npm` caches.
+- **Active-work guards:** never deletes any workspace referenced by a live session in
+  `telemetry/machine/sessions/*.json`, `telemetry/current-runs.json`, the live slot
+  holder, or any running process's `cwd`, open file descriptors, or command line in
+  `/proc`.
+- **Alerts:** if `/` remains `>= 90%` after pruning (or was `>= 80%` before), emits a
+  rate-limited alert (at most once every 6 hours) via `contrib/babysit/alert.sh`.
 
 ## Sessions at once
 
