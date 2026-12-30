@@ -10,6 +10,7 @@
 // the record, and nothing here reads telemetry to decide anything.
 
 import type { OutcomeRecord } from './types.ts';
+import { isPartialSliceBody } from './attribution.ts';
 import { linkedIssueNumber, type LabelHistory, type PrData } from './github.ts';
 
 export type Source = NonNullable<OutcomeRecord['source']>;
@@ -68,6 +69,26 @@ export function orphanedPrs<P extends PrData & { labels: { name: string }[] }>(
     if (branch && linkedIssueNumber(pr.body) === Number(branch[1])) orphans.push({ pr, issue: Number(branch[1]) });
   }
   return orphans;
+}
+
+/**
+ * Open implementer PRs that answer an issue an earlier one already answers.
+ * Claims keep two runners off one issue (claims.ts); this is for the pair that
+ * gets through, both of whose pipelines lived, so neither PR is an orphan and
+ * both would wait on a human. The earliest stands. A PR for one slice of an
+ * issue is no duplicate of another slice's.
+ */
+export function duplicatePrs<P extends Pick<PrData, 'number' | 'url' | 'body' | 'headRefName'>>(open: P[]): { pr: P; issue: number; keep: P }[] {
+  const first = new Map<number, P>();
+  const duplicates: { pr: P; issue: number; keep: P }[] = [];
+  for (const pr of [...open].sort((a, b) => a.number - b.number)) {
+    const issue = Number(pr.headRefName.match(/^(?:cursor\/factory-|factory\/)(\d+)-/)?.[1]);
+    if (!issue || linkedIssueNumber(pr.body) !== issue || isPartialSliceBody(pr.body, issue)) continue;
+    const keep = first.get(issue);
+    if (keep) duplicates.push({ pr, issue, keep });
+    else first.set(issue, pr);
+  }
+  return duplicates;
 }
 
 /** The phases that open PRs on their own agent's branch, as Cursor names it after the agent (`factory-security` → `cursor/factory-security-…`, `factory-goal-12` → `cursor/factory-goal-12-…`). */

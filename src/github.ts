@@ -6,6 +6,7 @@ import { execFile, spawn } from 'node:child_process';
 import { promisify } from 'node:util';
 import type { ReviewPr } from './review.ts';
 import type { DepsPr } from './deps.ts';
+import type { ClaimComment } from './claims.ts';
 import type { AdvisoryReport, CodeScanningAlert, DependabotAlert, Severity } from './security.ts';
 import { isBotLogin, loginAliases } from './attribution.ts';
 import { GitHubAppAuth, loadGitHubAppConfig } from './githubApp.ts';
@@ -208,7 +209,15 @@ export interface LabelHistory {
 }
 
 /**
- * The label history of each issue named, fifty to a GraphQL call. A number
+ * How many issues one timeline query asks about. On Dec 30 a query for 44 gave
+ * a GitHub App timelines hours out of date, the same four issues every time,
+ * with no error: labels that were on, and no event putting them there. Queries
+ * for 20 and fewer were right every time.
+ */
+const HISTORY_BATCH = 10;
+
+/**
+ * The label history of each issue named, a few to a GraphQL call. A number
  * GitHub cannot resolve as an issue — a pull request, a deleted issue — is
  * left out, and so is every number in a batch whose call failed outright:
  * what a caller cannot see, it holds rather than acts on. With `pullRequest`,
@@ -218,8 +227,8 @@ export async function labelHistory(repo: string, issues: number[], kind: 'issue'
   const [owner, name] = repo.split('/');
   const unique = [...new Set(issues)];
   const history = new Map<number, LabelHistory>();
-  for (let i = 0; i < unique.length; i += 50) {
-    const batch = unique.slice(i, i + 50);
+  for (let i = 0; i < unique.length; i += HISTORY_BATCH) {
+    const batch = unique.slice(i, i + HISTORY_BATCH);
     const fields = batch.map((n) =>
       `i${n}: ${kind}(number: ${n}) { state labels(first: 50) { nodes { name } } timelineItems(itemTypes: [LABELED_EVENT], last: 100) { nodes { ... on LabeledEvent { createdAt label { name } } } } }`);
     const query = `query($owner: String!, $name: String!) { repository(owner: $owner, name: $name) { ${fields.join(' ')} } }`;
@@ -473,6 +482,23 @@ export async function closeIssue(repo: string, issue: number, reason: 'completed
 export async function commentOnIssue(repo: string, issue: number, body: string): Promise<void> {
   // Via stdin: groom rationales are longer than argv is worth trusting.
   await ghStdin(['issue', 'comment', String(issue), '-R', repo, '--body-file', '-'], body);
+}
+
+/** Post a claim (see claims.ts) and return its id, which orders it and takes it down. */
+export async function postClaim(repo: string, issue: number, body: string): Promise<number> {
+  const out = await ghStdin(['api', `repos/${repo}/issues/${issue}/comments`, '--input', '-', '--jq', '.id'], JSON.stringify({ body }));
+  return Number(out.trim());
+}
+
+/** The issue's comments since `sinceMs`, by REST: its ids are the order they were posted in. */
+export async function commentsSince(repo: string, issue: number, sinceMs: number): Promise<ClaimComment[]> {
+  const out = await gh(['api', '--paginate', `repos/${repo}/issues/${issue}/comments?per_page=100&since=${new Date(sinceMs).toISOString()}`,
+    '--jq', '.[] | {id, login: (.user.login // ""), body: (.body // ""), createdAt: .created_at} | tojson']);
+  return out.split('\n').filter(Boolean).map((l) => JSON.parse(l) as ClaimComment);
+}
+
+export async function deleteComment(repo: string, id: number): Promise<void> {
+  await gh(['api', '-X', 'DELETE', `repos/${repo}/issues/comments/${id}`]);
 }
 
 export async function commentOnPr(repo: string, prUrl: string, body: string): Promise<void> {

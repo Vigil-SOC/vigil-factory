@@ -220,7 +220,7 @@ export async function runGroomPhase(
   ctx: FactoryContext,
   worker: CodingWorker,
   candidates: Task[],
-  opts: { limit?: number; force?: boolean; open?: OpenIssues } = {},
+  opts: { readAt: number; limit?: number; force?: boolean; open?: OpenIssues },
 ): Promise<GroomRecord[]> {
   const due = needsGroom(candidates, ctx.config.labels, opts.force, opts.open);
   // The draft label is a human's to apply, so it has to exist to be applied.
@@ -229,9 +229,9 @@ export async function runGroomPhase(
   // Two runners groom the same backlog, so an issue one is grooming is left to
   // it. A children's wait on its epic still holds: needsGroom already left them
   // out while the epic is due, whoever grooms it.
-  const free = await ctx.source.freeToGroom(due, groomClaimMs(ctx.config));
+  const free = await ctx.source.freeToGroom(due, groomClaimMs(ctx.config), opts.readAt);
   const held = due.filter((t) => !free.includes(t));
-  if (held.length > 0) log(`not grooming ${held.map((t) => `#${t.issueNumber}`).join(' ')}: closed, being groomed by another runner, or unreadable just now`);
+  if (held.length > 0) log(`not grooming ${held.map((t) => `#${t.issueNumber}`).join(' ')}: closed, being groomed or just groomed by another runner, or unreadable just now`);
   const pending = free.slice(0, opts.limit ?? ctx.config.groom.maxPerTick);
   if (pending.length === 0) return [];
 
@@ -892,8 +892,8 @@ export async function runGoalPhase(ctx: FactoryContext, worker: CodingWorker, ta
   log(`goals: a pass at ${picks.map((t) => `#${t.issueNumber}`).join(' ')}${free.length > picks.length ? `; ${free.length - picks.length} more due wait for a later tick` : ''}`);
   const principles = loadPrinciples(config);
   const records = await Promise.all(picks.map(async (goal) => {
+    if (!(await takeClaim(ctx, goal))) return null;
     try {
-      await ctx.source.markStarted(goal);
       return await goalPass(ctx, worker, goal, inputs.prs, principles);
     } catch (err) {
       log(`goals: pass at #${goal.issueNumber} failed: ${(err as Error).message}`);
@@ -2024,6 +2024,7 @@ export async function tick(opts: { dryRun: boolean }): Promise<void> {
   const recorded = await ctx.state.reconcileOutcomes(log);
   if (recorded > 0) log(`reconciled ${recorded} human outcome(s)`);
 
+  const readAt = Date.now();
   const candidates = await candidateTasks(ctx);
 
   if (opts.dryRun) {
@@ -2037,7 +2038,7 @@ export async function tick(opts: { dryRun: boolean }): Promise<void> {
   // 2. Grooming: vet part of the backlog. Deliberately ahead of the
   //    capacity gate — it produces no code, so it cannot collide.
   if (candidates.length > 0) {
-    await runGroomPhase(ctx, worker, admissible(ctx, candidates, 'groom'), { open: await openSet(ctx, candidates) });
+    await runGroomPhase(ctx, worker, admissible(ctx, candidates, 'groom'), { readAt, open: await openSet(ctx, candidates) });
   }
 
   // 3. Simplification alongside implementation: take back some of the
@@ -2120,12 +2121,23 @@ async function implementNamed(ctx: FactoryContext, worker: CodingWorker, n: numb
   if (isEpic(task, labels)) return log(`#${n}: an epic; its children are the work, so skipping.`);
 
   const open = new Map(all.map((t) => [t.issueNumber, t]));
+  if (!(await takeClaim(ctx, task))) return;
   log(`implementing #${n} "${task.title}"`);
-  await ctx.source.markStarted(task);
   await runPipeline(ctx, worker, task, undefined, null, open).catch(async (err) => {
     log(`pipeline error for #${n}: ${(err as Error).message}`);
     await failRun(ctx, worker, task, err as Error);
   });
+}
+
+/** Claim an issue, or say why not. A claim that fails costs this issue its turn, not the picks already claimed theirs. */
+async function takeClaim(ctx: FactoryContext, task: Task): Promise<boolean> {
+  try {
+    if (await ctx.source.claim(task)) return true;
+    log(`leaving #${task.issueNumber}: another runner holds it, it has closed, or it is unreadable just now`);
+  } catch (err) {
+    log(`could not claim #${task.issueNumber}: ${(err as Error).message}`);
+  }
+  return false;
 }
 
 interface Pick {
@@ -2216,9 +2228,10 @@ async function runImplementation(ctx: FactoryContext, worker: CodingWorker, cand
  */
 async function takeOldest(ctx: FactoryContext, tasks: Task[], slots: number): Promise<Pick[]> {
   const picks: Pick[] = [];
-  for (const task of oldestFirst(tasks, ctx.config.labels).slice(0, slots)) {
+  for (const task of oldestFirst(tasks, ctx.config.labels)) {
+    if (picks.length === slots) break;
+    if (!(await takeClaim(ctx, task))) continue;
     log(`taking ${isBlocker(task, ctx.config.labels) ? 'blocker' : 'oldest groomed issue'} #${task.issueNumber} "${task.title}" (slot ${picks.length + 1} of ${slots})`);
-    await ctx.source.markStarted(task);
     picks.push({ task, usage: null });
   }
   return picks;
@@ -2264,9 +2277,9 @@ async function pickTasks(
 
     const task = picked.selection.task;
     log(`selector picked #${task.issueNumber} "${task.title}"`);
-    await ctx.source.markStarted(task);
-    picks.push({ task, agentId: picked.agentId, usage: picked.usage });
     remaining = remaining.filter((t) => t.issueNumber !== task.issueNumber);
+    if (!(await takeClaim(ctx, task))) continue;
+    picks.push({ task, agentId: picked.agentId, usage: picked.usage });
   }
   return picks;
 }
@@ -2384,6 +2397,7 @@ async function runPipeline(
     name: `factory: #${task.issueNumber} ${task.title}`.slice(0, 100),
     commitTrailers,
   });
+  const claimId = ctx.source.claimId(task);
   const current: CurrentRun = {
     taskId: task.id,
     issueNumber: task.issueNumber,
@@ -2391,6 +2405,7 @@ async function runPipeline(
     runId: handle.runId,
     startedAt,
     prUrl: null,
+    ...(claimId === undefined ? {} : { claimId }),
     ...(worker.runsEndWithProcess ? { pid: process.pid } : {}),
   };
   state.writeRun(current);
@@ -2434,6 +2449,7 @@ async function runPipeline(
     const red = ci?.checks === 'red' ? ' CI is still failing on it; the implementer could not or would not make it green, and says why on the PR.' : '';
     await commentOnIssue(repoSlug(config), task.issueNumber, factoryComment(
       `🏭 The factory opened ${prUrl} for this issue. It is awaiting human review; ${pause}.${red}`));
+    await ctx.source.handToPr(task);
     log(`done: ${prUrl} awaits human review (checks ${ci?.checks}); ${pause}.`);
   }
 

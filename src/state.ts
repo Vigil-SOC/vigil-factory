@@ -11,9 +11,9 @@ import type { CurrentRun } from './types.ts';
 import type { FactoryConfig } from './config.ts';
 import { backportLabelOn, operatorLogin, repoSlug } from './config.ts';
 import { isBotLogin, operatorTrailer, sameLogin } from './attribution.ts';
-import { addIssueLabels, addPrLabels, closePr, commentOnIssue, commentOnPr, ensureLabel, ghLogin, issueLabels, labelHistory, linkedIssueNumber, listIssuesByLabel, listOpenPrs, listPrsByLabel, markPrReady, prMergeable, referenceState, removeIssueLabels, type PrData } from './github.ts';
+import { addIssueLabels, addPrLabels, closePr, commentOnIssue, commentOnPr, deleteComment, ensureLabel, ghLogin, issueLabels, labelHistory, linkedIssueNumber, listIssuesByLabel, listOpenPrs, listPrsByLabel, markPrReady, prMergeable, referenceState, removeIssueLabels, type LabelHistory, type PrData } from './github.ts';
 import { factoryComment } from './groom.ts';
-import { leakedClaims, orphanedPrs, pastGrace, phaseOrphans, spentVerdicts, unclaimedAnswers, unheldClaims, unrecordedOutcomes, withSource, type OrphanPhase } from './outcomes.ts';
+import { duplicatePrs, leakedClaims, orphanedPrs, pastGrace, phaseOrphans, spentVerdicts, unclaimedAnswers, unheldClaims, unrecordedOutcomes, withSource, type OrphanPhase } from './outcomes.ts';
 import { keysIn, securityStamp } from './security.ts';
 import type { Telemetry } from './telemetry.ts';
 
@@ -164,13 +164,24 @@ export class FactoryState {
         .catch((err: Error) => log(`could not mark ${pr.url} ready for review: ${err.message}`));
     }
 
+    for (const { pr, issue, keep } of duplicatePrs(implementer.filter((p) => p.state === 'OPEN'))) {
+      await closePr(this.repo, pr.url, factoryComment(`🏭 Closing: two runners built #${issue}, and ${keep.url} already answers it.`))
+        .then(() => log(`closed ${pr.url}: ${keep.url} already answers #${issue}`))
+        .catch((err: Error) => log(`could not close ${pr.url}, a duplicate of ${keep.url}: ${err.message}`));
+    }
+
     // An orphan too young to adopt may be a live pipeline's PR, and holds its issue as one.
     const openPrs = [...implementer.filter((pr) => pr.state === 'OPEN'), ...unadopted];
     const closedPrs = implementer.filter((pr) => pr.state !== 'OPEN');
     const unheld = unheldClaims(claimed, openPrs, this.readRuns());
     const merged = closedPrs.filter((pr) => pr.state === 'MERGED').map((pr) => linkedIssueNumber(pr.body)).filter((n): n is number => n !== null);
-    const history = unheld.length + merged.length ? await labelHistory(this.repo, [...unheld, ...merged]) : new Map();
-    const leaked = leakedClaims(unheld, history, closedPrs, labels.issueInProgress, this.config.staleRunHours * 3_600_000);
+    const history = unheld.length + merged.length ? await labelHistory(this.repo, [...unheld, ...merged]) : new Map<number, LabelHistory>();
+    const leakedBy = (issues: number[], read: Map<number, LabelHistory>) =>
+      leakedClaims(issues, read, closedPrs, labels.issueInProgress, this.config.staleRunHours * 3_600_000);
+    // Each is read again alone before it is released: a batch's timeline can be
+    // hours stale (see HISTORY_BATCH), and a claim made since then looks ancient
+    // in it. Releasing one frees an issue another runner is building.
+    const leaked = (await Promise.all(leakedBy(unheld, history).map(async (n) => leakedBy([n], await labelHistory(this.repo, [n]))))).flat();
     for (const issue of leaked) {
       log(`releasing #${issue}: no open factory PR or running pipeline here claims it, and its claim is settled or older than ${this.config.staleRunHours}h`);
       await removeIssueLabels(this.repo, issue, [labels.issueInProgress]).catch(() => {});
@@ -342,6 +353,7 @@ export class FactoryState {
         durationMs: Date.now() - Date.parse(run.startedAt),
       });
       await removeIssueLabels(this.repo, run.issueNumber, [this.config.labels.issueInProgress]).catch(() => {});
+      if (run.claimId !== undefined) await deleteComment(this.repo, run.claimId).catch(() => {});
       this.clearRun(run.taskId);
     }
 

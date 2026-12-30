@@ -77,7 +77,8 @@ reconcile with GitHub: record the verdict on every factory PR that has closed, r
    was claimed, or the claim is older than staleRunHours — short of that, a pipeline on
    another runner may hold it), take any factory PR out of draft, and adopt the PRs a dead
    pipeline opened but never labelled (a cursor/factory-N-… branch closing #N, older than
-   the run budget), or close one another PR already answers. An issue still open after its
+   the run budget), or close one another PR already answers. Of two open factory PRs that
+   close the same issue, the later is closed. An issue still open after its
    factory PR merged loses factory:groomed, so what remains is groomed before it is built
 → hand every open factory PR that cannot merge back to the agent that opened it: merge
    conflicts to resolve, else red checks to fix (three ticks per PR for each; a local
@@ -137,7 +138,8 @@ for each free slot:
       SELECTOR agent instead gets LINKS to those issues — only the blockers, while any
       stand — reads them, and picks the best-defined one by judgment — no scores, no
       weights, no veto
-   label the pick factory:wip
+   claim the pick: a claim comment, then factory:wip. One another runner claimed first is
+      left to it, and the next issue is taken instead
 → handoff to a FRESH implementer agent per pick, running concurrently, each with a
    short workflow prompt and the issue LINK (not its text — the agent reads the
    issue itself, notes and all)
@@ -338,8 +340,19 @@ Ticks on two machines — the local one and the Actions one — may run at once,
 sees only its own pipelines. So a tick releases a claim it cannot account for only once
 the claim's PR has closed since it was claimed, or the claim is older than
 `staleRunHours`: the age at which the runner holding the pipeline counts it dead itself.
+It reads each such issue again by itself first, since GitHub can answer a large batch with
+stale timelines.
 Neither tick ever strips the other's in-flight work; the price is that a claim a cancelled
 Actions runner leaked waits out `staleRunHours` before its issue is picked again.
+
+`factory:wip` alone cannot settle who holds an issue: adding a label that is already on
+succeeds, so two runners adding it at once both believe they won, and whoever takes it off
+frees the issue under a live build. So a claim is also a comment on the issue
+(`src/claims.ts`). A runner reads the issue afresh, posts its claim, reads the comments
+back, and holds the issue only if its own is the earliest live one; otherwise it deletes
+it and moves on. The comment holds the issue even with the label gone, only the runner
+that posted it takes it down (when its PR is up, or the run ends without one), and it
+stops counting at `staleRunHours`, like the label.
 
 ## Epics: where direction comes from
 
@@ -1204,7 +1217,8 @@ committed.
 - `factory.config.json` → `labels.grooming` — (default `factory:grooming`) an issue a
   runner is grooming right now. Put on just before the groom and taken off after it, and
   read fresh before each groom phase, so the local Claude Code tick and the Actions one never
-  groom the same issue at once. A claim older than twice the longer run budget is taken to
+  groom the same issue at once. An issue another runner finished grooming after this tick
+  read the backlog waits for the next tick, which can see that verdict. A claim older than twice the longer run budget is taken to
   be a dead runner's and ignored.
 - `factory.config.json` → `groom.epicModel` — a name from `worker.models` for the epic
   grooms that settle a direction (unset = `worker.model`). The one place a stronger model
@@ -1434,6 +1448,7 @@ src/claudeCodeWorker.ts  ClaudeCodeWorker: a clone per session, `claude -p` in i
 src/attribution.ts Requested-by resolution, child issue headers, git/PR trailer formatting
 src/githubApp.ts   GitHub App RS256 JWT + cached auto-refreshing installation tokens
 src/workSource.ts  GitHubIssueSource (incl. writing groom verdicts back to issues)
+src/claims.ts      the claim comment that settles which runner builds an issue
 src/groom.ts       verdict labels + fingerprint, backlog filters, VERDICT parsing
 src/environment.ts unread-PR bookkeeping + report freshness for the environment phase
 src/simplify.ts    the shrink rule, what to point the simplifier at, when not to run it

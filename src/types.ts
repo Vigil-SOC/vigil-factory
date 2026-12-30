@@ -155,11 +155,20 @@ export interface WorkSource {
   /** Of these issue or PR numbers, the ones not known to be closed. Asked about
    *  blockers that `eligibleTasks` does not return — pull requests, mostly. */
   stillOpen(numbers: number[]): Promise<Set<number>>;
-  markStarted(task: Task): Promise<void>;
+  /** Take an issue to work on it. False when another runner holds it, or it
+   *  closed, since the caller's snapshot: then it is not the caller's to work
+   *  on, nor to release. */
+  claim(task: Task): Promise<boolean>;
+  /** The comment that is this process's claim on an issue, if it holds one. */
+  claimId(task: Task): number | undefined;
+  /** The PR is open and holds the issue from here, so the claim comment goes and the label stays. */
+  handToPr(task: Task): Promise<void>;
+  /** Release a claim this process holds. */
   markFinished(task: Task): Promise<void>;
   /** Of these, in order, the ones still open that no runner has claimed for a
-   *  groom within `claimMs`, read fresh rather than from the tick's snapshot. */
-  freeToGroom(tasks: Task[], claimMs: number): Promise<Task[]>;
+   *  groom within `claimMs`, nor groomed since the snapshot they come from was
+   *  read, at `readAt`. */
+  freeToGroom(tasks: Task[], claimMs: number, readAt: number): Promise<Task[]>;
   /** Claim an issue for a groom, and release it when the groom ends. */
   markGrooming(task: Task): Promise<void>;
   unmarkGrooming(task: Task): Promise<void>;
@@ -397,6 +406,8 @@ export interface CurrentRun {
   runId: string;
   startedAt: string;
   prUrl: string | null;
+  /** Its claim comment, for whoever cleans up after the pipeline dies. */
+  claimId?: number;
   /** The tick process running it, where the run cannot outlive that process
    *  (a local worker). Once the process is gone the record holds nothing. */
   pid?: number;
