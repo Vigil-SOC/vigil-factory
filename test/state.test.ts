@@ -312,6 +312,17 @@ describe('reconcileOutcomes', () => {
     expect(removeIssueLabels).not.toHaveBeenCalled();
   });
 
+  it('holds a claim a batched read shows with no date, when the issue read alone shows it is fresh', async () => {
+    const { state } = stateFor(2);
+    github({});
+    listIssuesByLabel.mockResolvedValue([{ number: 42 }]);
+    const read = (labelledAt: Record<string, string>) => async () => new Map([[42, { open: true, labels: ['factory:wip'], labelledAt }]]);
+    labelHistory.mockImplementationOnce(read({})).mockImplementationOnce(read({ 'factory:wip': new Date(Date.now() - 600_000).toISOString() }));
+
+    await state.reconcileOutcomes(() => {});
+    expect(removeIssueLabels).not.toHaveBeenCalled();
+  });
+
   it('releases a fresh claim at once when its factory PR has closed since', async () => {
     const { state } = stateFor(1);
     const claimed = new Date(Date.now() - 3_600_000).toISOString();

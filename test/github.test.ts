@@ -14,10 +14,23 @@ vi.mock('node:child_process', () => ({
   },
 }));
 
-const { configureGitHub, ghCommitIdentity, ghLogin, linkedIssueNumber, matchingBranch, mergePr, newestMatch, trustedAuthors } = await import('../src/github.ts');
+const { configureGitHub, ghCommitIdentity, ghLogin, labelHistory, linkedIssueNumber, matchingBranch, mergePr, newestMatch, trustedAuthors } = await import('../src/github.ts');
 
 const REFUSED = 'X Pull request o/r#7 is not mergeable: the base branch policy prohibits the merge.';
 const verbs = () => calls.map((a) => a.slice(0, 2).join(' '));
+
+describe('labelHistory', () => {
+  it('asks about at most ten issues a query, and returns every one', async () => {
+    calls.length = 0;
+    answer = (args) => {
+      const asked = [...args.at(-1)!.matchAll(/i(\d+): issue/g)].map((m) => m[1]);
+      return JSON.stringify({ data: { repository: Object.fromEntries(asked.map((n) => [`i${n}`, { state: 'OPEN', labels: { nodes: [] }, timelineItems: { nodes: [] } }])) } });
+    };
+    const issues = Array.from({ length: 44 }, (_, i) => i + 1);
+    expect([...(await labelHistory('o/r', issues)).keys()]).toEqual(issues);
+    expect(calls).toHaveLength(5);
+  });
+});
 
 describe('merging where the base branch requires an approving review', () => {
   beforeEach(() => { calls.length = 0; });

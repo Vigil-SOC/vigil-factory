@@ -209,7 +209,15 @@ export interface LabelHistory {
 }
 
 /**
- * The label history of each issue named, fifty to a GraphQL call. A number
+ * How many issues one timeline query asks about. On Dec 30 a query for 44 gave
+ * a GitHub App timelines hours out of date, the same four issues every time,
+ * with no error: labels that were on, and no event putting them there. Queries
+ * for 20 and fewer were right every time.
+ */
+const HISTORY_BATCH = 10;
+
+/**
+ * The label history of each issue named, a few to a GraphQL call. A number
  * GitHub cannot resolve as an issue — a pull request, a deleted issue — is
  * left out, and so is every number in a batch whose call failed outright:
  * what a caller cannot see, it holds rather than acts on. With `pullRequest`,
@@ -219,8 +227,8 @@ export async function labelHistory(repo: string, issues: number[], kind: 'issue'
   const [owner, name] = repo.split('/');
   const unique = [...new Set(issues)];
   const history = new Map<number, LabelHistory>();
-  for (let i = 0; i < unique.length; i += 50) {
-    const batch = unique.slice(i, i + 50);
+  for (let i = 0; i < unique.length; i += HISTORY_BATCH) {
+    const batch = unique.slice(i, i + HISTORY_BATCH);
     const fields = batch.map((n) =>
       `i${n}: ${kind}(number: ${n}) { state labels(first: 50) { nodes { name } } timelineItems(itemTypes: [LABELED_EVENT], last: 100) { nodes { ... on LabeledEvent { createdAt label { name } } } } }`);
     const query = `query($owner: String!, $name: String!) { repository(owner: $owner, name: $name) { ${fields.join(' ')} } }`;

@@ -340,6 +340,8 @@ Ticks on two machines — the local one and the Actions one — may run at once,
 sees only its own pipelines. So a tick releases a claim it cannot account for only once
 the claim's PR has closed since it was claimed, or the claim is older than
 `staleRunHours`: the age at which the runner holding the pipeline counts it dead itself.
+It reads each such issue again by itself first, since GitHub can answer a large batch with
+stale timelines.
 Neither tick ever strips the other's in-flight work; the price is that a claim a cancelled
 Actions runner leaked waits out `staleRunHours` before its issue is picked again.
 
