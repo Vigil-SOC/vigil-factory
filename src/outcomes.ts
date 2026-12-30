@@ -165,7 +165,9 @@ export function leakedClaims(
     const h = history.get(n);
     if (!h) return false;
     const claimedAt = Date.parse(h.labelledAt[label] ?? '');
-    if (Number.isNaN(claimedAt)) return true;
+    // Fail closed: an issue in `unheld` currently carries the claim label, so if
+    // GraphQL timelineItems has not indexed the LABELED_EVENT yet, hold it.
+    if (Number.isNaN(claimedAt)) return false;
     const settled = closedPrs.some((pr) =>
       linkedIssueNumber(pr.body) === n && Date.parse(pr.closedAt ?? pr.mergedAt ?? '') >= claimedAt);
     return settled || now - claimedAt >= maxAgeMs;

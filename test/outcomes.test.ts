@@ -86,8 +86,8 @@ describe('leakedClaims', () => {
     expect(leakedClaims([1, 2], history, closed, 'factory:wip', day, now)).toEqual([1]);
   });
 
-  it('holds an issue whose history could not be read, and releases one whose timeline shows no claim', () => {
-    expect(leakedClaims([1, 2], new Map([[2, { labelledAt: {} }]]), [], 'factory:wip', day, now)).toEqual([2]);
+  it('holds an issue whose history could not be read or whose timeline has no claim event yet', () => {
+    expect(leakedClaims([1, 2], new Map([[2, { labelledAt: {} }]]), [], 'factory:wip', day, now)).toEqual([]);
   });
 });
 
