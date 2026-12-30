@@ -1,9 +1,10 @@
 import type { Task, WorkSource } from './types.ts';
 import type { FactoryConfig } from './config.ts';
-import { repoSlug } from './config.ts';
+import { operatorLogin, repoSlug } from './config.ts';
+import { claimBody, holdingClaim, type ClaimComment } from './claims.ts';
 import { childIssueBody, resolveRequester } from './attribution.ts';
 import {
-  addIssueLabels, closeIssue, commentOnIssue, createIssue, editIssueBody, ensureLabel, fetchIssueAuthor, findFiledCopy, labelHistory, listOpenIssues, referenceState, removeIssueLabels, trustedAuthors,
+  addIssueLabels, closeIssue, commentOnIssue, commentsSince, createIssue, deleteComment, editIssueBody, ensureLabel, fetchIssueAuthor, findFiledCopy, labelHistory, listOpenIssues, postClaim, referenceState, removeIssueLabels, trustedAuthors,
 } from './github.ts';
 import {
   childDroppedComment, childrenFiledComment, epicRecognizedComment, failedAttemptComment, groomComment, hasLegacyBlock, isEpic, refiledBody, refiledOpening, stripLegacyBlock,
@@ -11,6 +12,9 @@ import {
 } from './groom.ts';
 
 export class GitHubIssueSource implements WorkSource {
+  /** Issue number → the claim comment this process posted on it. */
+  private readonly claims = new Map<number, number>();
+
   constructor(private readonly config: FactoryConfig) {}
 
   private get repo(): string {
@@ -43,28 +47,69 @@ export class GitHubIssueSource implements WorkSource {
     return new Set(states.filter(([, s]) => s !== 'closed').map(([n]) => n));
   }
 
-  async markStarted(task: Task): Promise<void> {
-    await ensureLabel(
-      this.repo,
-      this.config.labels.issueInProgress,
-      '1D76DB',
-      'Claimed by the software factory; a PR is in flight',
-    );
-    await addIssueLabels(this.repo, task.issueNumber, [this.config.labels.issueInProgress]);
+  /**
+   * Read fresh, then settled by the comments (see claims.ts). The first look
+   * costs nothing on the issue and catches nearly every loser; the second,
+   * after posting, is for the runner that claimed in the same moment. A claim
+   * comment holds the issue with its label gone, so a runner that strips the
+   * label does not free it.
+   */
+  async claim(task: Task): Promise<boolean> {
+    const n = task.issueNumber;
+    const label = this.config.labels.issueInProgress;
+    const [history, before] = await Promise.all([labelHistory(this.repo, [n]), this.holder(n)]);
+    const h = history.get(n);
+    if (!h?.open || h.labels.includes(label) || before) return false;
+
+    const id = await postClaim(this.repo, n, claimBody(operatorLogin(this.config)));
+    try {
+      if ((await this.holder(n))?.id !== id) {
+        await deleteComment(this.repo, id);
+        return false;
+      }
+      await ensureLabel(this.repo, label, '1D76DB', 'Claimed by the software factory; a PR is in flight');
+      await addIssueLabels(this.repo, n, [label]);
+    } catch (err) {
+      // A claim nobody is working under would hold the issue until it aged out.
+      await deleteComment(this.repo, id).catch(() => {});
+      throw err;
+    }
+    this.claims.set(n, id);
+    return true;
+  }
+
+  private async holder(issue: number): Promise<ClaimComment | null> {
+    const maxAgeMs = this.config.staleRunHours * 3_600_000;
+    const [comments, trusted] = await Promise.all([commentsSince(this.repo, issue, Date.now() - maxAgeMs), trustedAuthors(this.repo)]);
+    return holdingClaim(comments, trusted, maxAgeMs);
+  }
+
+  claimId(task: Task): number | undefined {
+    return this.claims.get(task.issueNumber);
+  }
+
+  async handToPr(task: Task): Promise<void> {
+    const id = this.claims.get(task.issueNumber);
+    if (id === undefined) return;
+    this.claims.delete(task.issueNumber);
+    await deleteComment(this.repo, id).catch(() => {});
   }
 
   async markFinished(task: Task): Promise<void> {
     await removeIssueLabels(this.repo, task.issueNumber, [this.config.labels.issueInProgress]).catch(() => {});
+    await this.handToPr(task);
   }
 
   /**
    * Read fresh, not from the snapshot the tick took when it began: hand-backs
    * run first and can take an hour, and the other runner may have started a
    * groom since. A claim older than `claimMs` outlived any groom, so its
-   * runner died holding it and the issue is free. An issue whose history
+   * runner died holding it and the issue is free. A groom that ended since the
+   * snapshot left a verdict the snapshot does not show, so the issue only
+   * looks due: it waits for a tick that has read it. An issue whose history
    * cannot be read is held this tick, as `labelHistory` callers do.
    */
-  async freeToGroom(tasks: Task[], claimMs: number): Promise<Task[]> {
+  async freeToGroom(tasks: Task[], claimMs: number, readAt: number): Promise<Task[]> {
     if (tasks.length === 0) return [];
     const label = this.config.labels.grooming;
     const history = await labelHistory(this.repo, tasks.map((t) => t.issueNumber));
@@ -72,8 +117,10 @@ export class GitHubIssueSource implements WorkSource {
     return tasks.filter((t) => {
       const h = history.get(t.issueNumber);
       if (!h?.open) return false;
+      const claimedAt = Date.parse(h.labelledAt[label] ?? '');
+      if (!h.labels.includes(label)) return !t.labels.includes(label) && !(claimedAt > readAt);
       // Free unless provably fresh: a label whose event is past the timeline read is old.
-      return !h.labels.includes(label) || !(now - Date.parse(h.labelledAt[label] ?? '') < claimMs);
+      return !(now - claimedAt < claimMs);
     });
   }
 

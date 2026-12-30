@@ -6,6 +6,7 @@ import { execFile, spawn } from 'node:child_process';
 import { promisify } from 'node:util';
 import type { ReviewPr } from './review.ts';
 import type { DepsPr } from './deps.ts';
+import type { ClaimComment } from './claims.ts';
 import type { AdvisoryReport, CodeScanningAlert, DependabotAlert, Severity } from './security.ts';
 import { isBotLogin, loginAliases } from './attribution.ts';
 import { GitHubAppAuth, loadGitHubAppConfig } from './githubApp.ts';
@@ -473,6 +474,23 @@ export async function closeIssue(repo: string, issue: number, reason: 'completed
 export async function commentOnIssue(repo: string, issue: number, body: string): Promise<void> {
   // Via stdin: groom rationales are longer than argv is worth trusting.
   await ghStdin(['issue', 'comment', String(issue), '-R', repo, '--body-file', '-'], body);
+}
+
+/** Post a claim (see claims.ts) and return its id, which orders it and takes it down. */
+export async function postClaim(repo: string, issue: number, body: string): Promise<number> {
+  const out = await ghStdin(['api', `repos/${repo}/issues/${issue}/comments`, '--input', '-', '--jq', '.id'], JSON.stringify({ body }));
+  return Number(out.trim());
+}
+
+/** The issue's comments since `sinceMs`, by REST: its ids are the order they were posted in. */
+export async function commentsSince(repo: string, issue: number, sinceMs: number): Promise<ClaimComment[]> {
+  const out = await gh(['api', '--paginate', `repos/${repo}/issues/${issue}/comments?per_page=100&since=${new Date(sinceMs).toISOString()}`,
+    '--jq', '.[] | {id, login: (.user.login // ""), body: (.body // ""), createdAt: .created_at} | tojson']);
+  return out.split('\n').filter(Boolean).map((l) => JSON.parse(l) as ClaimComment);
+}
+
+export async function deleteComment(repo: string, id: number): Promise<void> {
+  await gh(['api', '-X', 'DELETE', `repos/${repo}/issues/comments/${id}`]);
 }
 
 export async function commentOnPr(repo: string, prUrl: string, body: string): Promise<void> {

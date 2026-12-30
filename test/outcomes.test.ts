@@ -1,5 +1,5 @@
 import { describe, expect, it } from 'vitest';
-import { leakedClaims, pastGrace, spentVerdicts, unclaimedAnswers, unheldClaims, unrecordedOutcomes, withSource, type SourcedPr } from '../src/outcomes.ts';
+import { duplicatePrs, leakedClaims, pastGrace, spentVerdicts, unclaimedAnswers, unheldClaims, unrecordedOutcomes, withSource, type SourcedPr } from '../src/outcomes.ts';
 import type { LabelHistory, PrData } from '../src/github.ts';
 
 const url = (n: number) => `https://github.com/o/r/pull/${n}`;
@@ -63,6 +63,23 @@ describe('unheldClaims', () => {
 
   it('is nothing when nothing is claimed', () => {
     expect(unheldClaims([], [{ body: 'Closes #1' }], [])).toEqual([]);
+  });
+});
+
+describe('duplicatePrs', () => {
+  const built = (n: number, issue: number, over: Partial<PrData> = {}) =>
+    pr(n, 'OPEN', { headRefName: `factory/${issue}-a-title-${n}`, body: `Closes #${issue}`, ...over });
+
+  it('keeps the earliest PR for an issue, whichever worker opened it and however GitHub lists them', () => {
+    const found = duplicatePrs([built(7710, 7701), built(7708, 7701, { headRefName: 'cursor/factory-7701-a-title-ab12' }), built(7712, 7709)]);
+    expect(found.map((d) => [d.pr.number, d.issue, d.keep.number])).toEqual([[7710, 7701, 7708]]);
+  });
+
+  it('leaves slices of one issue, goal passes, and branches the implementer did not name', () => {
+    expect(duplicatePrs([
+      built(1, 5), built(2, 5, { body: 'Part of #5' }), built(3, 5, { headRefName: 'fix/by-hand' }),
+      built(4, 5, { headRefName: 'factory/goal-5-ab12' }), built(6, 5, { body: 'Closes #8' }),
+    ])).toEqual([]);
   });
 });
 

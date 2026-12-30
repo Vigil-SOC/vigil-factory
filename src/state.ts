@@ -11,9 +11,9 @@ import type { CurrentRun } from './types.ts';
 import type { FactoryConfig } from './config.ts';
 import { backportLabelOn, operatorLogin, repoSlug } from './config.ts';
 import { isBotLogin, operatorTrailer, sameLogin } from './attribution.ts';
-import { addIssueLabels, addPrLabels, closePr, commentOnIssue, commentOnPr, ensureLabel, ghLogin, issueLabels, labelHistory, linkedIssueNumber, listIssuesByLabel, listOpenPrs, listPrsByLabel, markPrReady, prMergeable, referenceState, removeIssueLabels, type PrData } from './github.ts';
+import { addIssueLabels, addPrLabels, closePr, commentOnIssue, commentOnPr, deleteComment, ensureLabel, ghLogin, issueLabels, labelHistory, linkedIssueNumber, listIssuesByLabel, listOpenPrs, listPrsByLabel, markPrReady, prMergeable, referenceState, removeIssueLabels, type PrData } from './github.ts';
 import { factoryComment } from './groom.ts';
-import { leakedClaims, orphanedPrs, pastGrace, phaseOrphans, spentVerdicts, unclaimedAnswers, unheldClaims, unrecordedOutcomes, withSource, type OrphanPhase } from './outcomes.ts';
+import { duplicatePrs, leakedClaims, orphanedPrs, pastGrace, phaseOrphans, spentVerdicts, unclaimedAnswers, unheldClaims, unrecordedOutcomes, withSource, type OrphanPhase } from './outcomes.ts';
 import { keysIn, securityStamp } from './security.ts';
 import type { Telemetry } from './telemetry.ts';
 
@@ -162,6 +162,12 @@ export class FactoryState {
       await markPrReady(this.repo, pr.url)
         .then(() => log(`marked ${pr.url} ready for review: it was still a draft`))
         .catch((err: Error) => log(`could not mark ${pr.url} ready for review: ${err.message}`));
+    }
+
+    for (const { pr, issue, keep } of duplicatePrs(implementer.filter((p) => p.state === 'OPEN'))) {
+      await closePr(this.repo, pr.url, factoryComment(`🏭 Closing: two runners built #${issue}, and ${keep.url} already answers it.`))
+        .then(() => log(`closed ${pr.url}: ${keep.url} already answers #${issue}`))
+        .catch((err: Error) => log(`could not close ${pr.url}, a duplicate of ${keep.url}: ${err.message}`));
     }
 
     // An orphan too young to adopt may be a live pipeline's PR, and holds its issue as one.
@@ -342,6 +348,7 @@ export class FactoryState {
         durationMs: Date.now() - Date.parse(run.startedAt),
       });
       await removeIssueLabels(this.repo, run.issueNumber, [this.config.labels.issueInProgress]).catch(() => {});
+      if (run.claimId !== undefined) await deleteComment(this.repo, run.claimId).catch(() => {});
       this.clearRun(run.taskId);
     }
 

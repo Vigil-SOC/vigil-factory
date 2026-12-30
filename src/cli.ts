@@ -95,10 +95,11 @@ async function check(): Promise<void> {
 
 async function groom(opts: { limit?: number; force?: boolean }): Promise<void> {
   const ctx = buildContext();
+  const readAt = Date.now();
   const all = await candidateTasks(ctx);
   const open = await openSet(ctx, all);
   const candidates = admissible(ctx, all, 'groom');
-  const records = await runGroomPhase(ctx, await buildWorker(ctx.config), candidates, { ...opts, open });
+  const records = await runGroomPhase(ctx, await buildWorker(ctx.config), candidates, { ...opts, readAt, open });
   if (records.length === 0) {
     log('nothing to groom.');
     return;
@@ -308,9 +309,10 @@ async function abortRun(ctx: ReturnType<typeof buildContext>, worker: CodingWork
     usage: null,
     durationMs: Date.now() - Date.parse(current.startedAt),
   });
-  const { removeIssueLabels } = await import('./github.ts');
+  const { deleteComment, removeIssueLabels } = await import('./github.ts');
   const { repoSlug } = await import('./config.ts');
   await removeIssueLabels(repoSlug(ctx.config), current.issueNumber, [ctx.config.labels.issueInProgress]).catch(() => {});
+  if (current.claimId !== undefined) await deleteComment(repoSlug(ctx.config), current.claimId).catch(() => {});
   ctx.state.clearRun(current.taskId);
   log(`aborted pipeline for ${current.taskId}.`);
 }

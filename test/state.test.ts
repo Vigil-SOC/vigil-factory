@@ -15,6 +15,7 @@ const addIssueLabels = vi.fn(async (_repo: string, _issue: number, _labels: stri
 const closePr = vi.fn(async (_repo: string, _url: string, _comment: string) => {});
 const commentOnIssue = vi.fn(async (_repo: string, _issue: number, _body: string) => {});
 const commentOnPr = vi.fn(async (_repo: string, _url: string, _body: string) => {});
+const deleteComment = vi.fn(async (_repo: string, _id: number) => {});
 const ensureLabel = vi.fn(async (..._args: unknown[]) => {});
 const prMergeable = vi.fn(async (_repo: string, _url: string) => ({ mergeable: 'MERGEABLE' as 'MERGEABLE' | 'CONFLICTING' | 'UNKNOWN', baseRefName: 'main' }));
 /** By default every issue was claimed two days ago, past any runner's pipeline. */
@@ -31,6 +32,7 @@ vi.mock('../src/github.ts', async (importOriginal) => ({
   closePr: (repo: string, url: string, comment: string) => closePr(repo, url, comment),
   commentOnIssue: (repo: string, issue: number, body: string) => commentOnIssue(repo, issue, body),
   commentOnPr: (repo: string, url: string, body: string) => commentOnPr(repo, url, body),
+  deleteComment: (repo: string, id: number) => deleteComment(repo, id),
   ensureLabel: (...args: unknown[]) => ensureLabel(...args),
   prMergeable: (repo: string, url: string) => prMergeable(repo, url),
   labelHistory: (repo: string, issues: number[]) => labelHistory(repo, issues),
@@ -162,12 +164,13 @@ describe('capacity', () => {
     listPrsByLabel.mockResolvedValue([]);
     const { state } = stateFor(2);
     // Pid 2^22+ is past macOS and Linux pid ranges: nothing runs under it.
-    state.writeRun(run(11, { pid: 4_194_400 }));
+    state.writeRun(run(11, { pid: 4_194_400, claimId: 7 }));
     state.writeRun(run(12, { pid: process.pid }));
     const capacity = await state.capacity(() => {});
     expect(capacity.inFlight.map((r) => r.issueNumber)).toEqual([12]);
     expect(capacity.slots).toBe(1);
     expect(removeIssueLabels).toHaveBeenCalledWith('o/r', 11, ['factory:wip']);
+    expect(deleteComment.mock.calls).toEqual([['o/r', 7]]);
   });
 
   it('reclaims the slot of a stale pipeline, recording it as aborted', async () => {
@@ -227,7 +230,7 @@ describe('reconcileOutcomes', () => {
   });
 
   const pr = (n: number, state: 'OPEN' | 'MERGED' | 'CLOSED', body = '') => ({
-    url: `https://github.com/o/r/pull/${n}`, state, body, reviews: [], comments: [],
+    number: n, url: `https://github.com/o/r/pull/${n}`, state, body, reviews: [], comments: [], headRefName: `b${n}`,
     mergedAt: state === 'MERGED' ? 'then' : null, closedAt: state === 'OPEN' ? null : 'then',
   });
 
@@ -475,6 +478,16 @@ describe('reconcileOutcomes: what a dead pipeline left behind', () => {
     expect(closePr.mock.calls[1]![2]).toContain('reviewed again');
     expect(prMergeable).toHaveBeenCalledTimes(1);
     expect(addPrLabels).not.toHaveBeenCalled();
+  });
+
+  it('closes the later of two live PRs for one issue', async () => {
+    const { state } = stateFor(3);
+    listPrsByLabel.mockImplementation(async (_repo, label) => (label === 'factory' ? [open(10, { isDraft: false }), open(9, { isDraft: false })] : []));
+
+    await state.reconcileOutcomes(() => {});
+    expect(closePr).toHaveBeenCalledTimes(1);
+    expect(closePr.mock.calls[0]![1]).toBe('https://github.com/o/r/pull/10');
+    expect(closePr.mock.calls[0]![2]).toContain('pull/9 already answers it');
   });
 
   it('takes a labelled factory PR out of draft', async () => {
