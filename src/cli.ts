@@ -6,6 +6,7 @@ import { admissible, buildContext, buildWorker, candidateTasks, depsInputs, envi
 import { loadBackportRule, loadConfig, loadDotEnv, loadPrinciples, loadVerification, projectRoot, repoSlug } from './config.ts';
 import { isEpic, isGroomed, needsGroom, verdict } from './groom.ts';
 import { acceptsIssues, configureGitHub, defaultBranchHead, freshGitHubToken, hasLabel } from './github.ts';
+import { assertStatusRepo, health, report, reportedTick } from './report.ts';
 import type { CodingWorker, CurrentRun } from './types.ts';
 
 const USAGE = `vigil-factory — thin software-factory control plane around Cursor cloud agents or local Claude Code
@@ -47,9 +48,16 @@ Usage:
                                        so re-running resumes.
   npm run factory -- check             Check this deployment's policy: factory.config.json parses, the principles,
                                        verification and backport rule files it names exist and the rule is not empty,
-                                       each repo in groom.refileRepos is reachable, and the target has groom.backport's
-                                       label (the only steps that touch GitHub). What a deployment's CI runs.
+                                       each repo in groom.refileRepos is reachable, the target has groom.backport's
+                                       label, and status.repo is one the page may go in (the only steps that touch GitHub). What a deployment's CI runs.
   npm run factory -- status            Show grooming progress, capacity, in-flight jobs, pending PRs, and recent telemetry.
+  npm run factory -- report [--dry-run] [--watch]
+                                       Say how this host is on the shared status page (status.repo) and redraw it;
+                                       newly urgent problems go to Slack. --dry-run prints the page and writes nothing.
+                                       --watch reports from outside the fleet, to notice when every host has gone quiet.
+  npm run factory -- health [--dry-run]
+                                       Have a read-only agent look through this host's logs for what the engine's own
+                                       checks miss, and put what it finds on the status page.
   npm run factory -- token             Print a fresh GitHub App installation token (or GH_TOKEN) to stdout for shell scripts.
   npm run factory -- abort [--issue N] Abandon stuck local pipelines — all of them, or just issue N's
                                        (cancels the runs if the worker still can).
@@ -58,11 +66,12 @@ Environment: FACTORY_WORKER=cursor|claude-code overrides worker.kind for one inv
              FACTORY_MODEL=<name> runs worker.models.<name> instead of worker.model.
              FACTORY_MAX_JOBS=<n> overrides maxConcurrentJobs.
              FACTORY_OPERATOR=<login> overrides identity.operator in Operator: trailers.
+             FACTORY_HOST=<name> names this host on the status page (default: its hostname).
 `;
 
 /** A deployment's own CI: its policy loads. Reaches GitHub only for the repos in
- *  `groom.refileRepos` and for `groom.backport`'s label in the target, and needs
- *  a login that can read them; with neither set it needs no token and reaches nothing. */
+ *  `groom.refileRepos`, `groom.backport`'s label in the target, and `status.repo`, and
+ *  needs a login that can read them; with none set it needs no token and reaches nothing. */
 async function check(): Promise<void> {
   loadDotEnv();
   const config = loadConfig();
@@ -88,6 +97,7 @@ async function check(): Promise<void> {
     });
     if (!ok) throw new Error(`groom.backport: ${target} has no ${backport.label} label`);
   }
+  if (config.status.repo) await assertStatusRepo(config);
   const verify = config.verify.file ? `, verification in ${config.verify.file}` : '';
   const rule = config.groom.backport?.ruleFile ? `, backport rule in ${config.groom.backport.ruleFile}` : '';
   console.log(`ok: ${projectRoot} builds ${repoSlug(config)} on the ${config.worker.kind} worker, principles in ${config.groom.principlesFile}${verify}${rule}`);
@@ -375,7 +385,8 @@ async function main(): Promise<void> {
 
   switch (command) {
     case 'run':
-      await tick({ dryRun });
+      if (dryRun) await tick({ dryRun });
+      else await reportedTick(log, () => tick({ dryRun }));
       break;
     case 'groom':
       await groom({ ...(limit !== undefined ? { limit } : {}), force: args.includes('--force') });
@@ -410,6 +421,12 @@ async function main(): Promise<void> {
       break;
     case 'status':
       await status();
+      break;
+    case 'report':
+      await report(log, { watch: args.includes('--watch'), heartbeat: args.includes('--heartbeat'), dryRun });
+      break;
+    case 'health':
+      await health(log, { dryRun });
       break;
     case 'token':
       await token();

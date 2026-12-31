@@ -23,7 +23,8 @@ export class GitHubIssueSource implements WorkSource {
 
   async eligibleTasks(): Promise<Task[]> {
     const issues = await listOpenIssues(this.repo);
-    return issues.map((i) => ({
+    // The status page is an issue only because GitHub hosts those.
+    return issues.filter((i) => !i.labels.some((l) => l.name === this.config.labels.status)).map((i) => ({
       id: `${this.repo}#${i.number}`,
       issueNumber: i.number,
       title: i.title,

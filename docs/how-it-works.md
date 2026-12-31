@@ -1032,8 +1032,9 @@ The engine reads everything from the directory it is run in (`FACTORY_ROOT` over
 `npx factory <command>` there is `npm run factory -- <command>` here.
 
 A deployment's CI is one job named `check` that runs `npm install && npx factory check`.
-With repos in `groom.refileRepos`, or with `groom.backport` set, that job needs a token that
-can read each of those repos, and the target's labels; with neither it needs no token.
+With repos in `groom.refileRepos`, or with `groom.backport` or `status.repo` set, that job
+needs a token that can read each of those repos, and the target's labels; with none it
+needs no token.
 `contrib/update.sh` moves a host's checkout only to a commit that job passed on, the
 same rule this repo's hosts follow, so a config that does not parse stays off the fleet.
 A deployment without that job never updates its own checkout.
@@ -1150,6 +1151,9 @@ npm run factory -- review --pr 42  # ...or review PR #42 now, due or not
 npm run factory -- security        # run just the security phase: one PR fixing the most severe group of open alerts and reports
 npm run factory -- goals           # run just the goal phase: one large PR toward each goal that is due a pass
 npm run factory -- status          # grooming progress, capacity, in-flight jobs, recent telemetry
+npm run factory -- report          # say how this host is on the status page, and redraw it
+npm run factory -- report --dry-run  # ...or print the page and write nothing
+npm run factory -- health          # have an agent read this host's logs for the status page
 npm run factory -- abort           # abandon every stuck pipeline (cancels the runs where the worker can)
 npm run factory -- abort --issue 42  # ...or just the one working issue #42
 npm run check                      # typecheck + unit tests
@@ -1160,9 +1164,10 @@ npm run check                      # typecheck + unit tests
 Two options; both just invoke the idempotent tick.
 
 **Local (launchd, macOS):** `contrib/install-launchd.sh` installs and starts this checkout's
-two jobs, the tick every two hours and the babysitter every 90 minutes, from the plists in
+jobs, the tick every two hours, the babysitter every 90 minutes, and the status page's
+[two](#the-status-page), from the plists in
 `contrib/` with the checkout's own path and labels of its own (`com.deeptempo.<factory repo
-name>.claude-code` and `.babysit`), so two factories on one Mac run side by side.
+name>.claude-code`, `.babysit`, `.status-report` and `.status-health`), so two factories on one Mac run side by side.
 `--uninstall` removes them. `FACTORY_MODEL`, `FACTORY_MAX_JOBS` and `FACTORY_MAX_SESSIONS`
 in `.env` size the tick.
 Each local tick first runs `contrib/update.sh`, which fast-forwards the checkout to the
@@ -1288,6 +1293,10 @@ committed.
 - `factory.config.json` → `goals` — `enabled` (default false), `maxPerTick` (default 1),
   and `model` (a name from `worker.models`; unset = `worker.model`): the phase that works
   toward a labelled goal one large PR at a time, with no groom and no breakdown.
+- `factory.config.json` → `status` — the shared [status page](#the-status-page). `repo`
+  (unset = no page), `public` (default false: a public `repo` is refused), `stoppedHours`
+  (default 6), `renotifyHours` (default 24), and `health` (`enabled`, `model` from
+  `worker.models`, `maxMinutes`). `labels.status` (default `factory:status`) marks the page.
 - `factory.config.json` → `selector` — `enabled` (default false): whether an agent ranks
   the groomed issues before each implementer run. Off, the oldest groomed issue is
   implemented next; see [One judge of size](#one-judge-of-size) for why that is the
@@ -1378,6 +1387,67 @@ is pushing the other way, and how often does an agent asked to simplify grow the
 This is the dataset for deciding what V2 should be (e.g. automerge for classes of
 tasks whose historical human-rejection rate is ~zero).
 
+## The status page
+
+Several people can run hosts against one target repo, and each host's logs, journal and
+alerts are on its own disk. The status page is where all of them say how they are: one
+GitHub issue, at an address that does not change, in the repo `status.repo` names.
+
+```json
+"status": { "repo": "my-org/my-private-repo" }
+```
+
+The first report makes the issue and labels it `factory:status`; bookmark it. It shows
+what needs a person now, every host (last report, last tick, jobs, disk, version), what
+is worth a look, what is being built, the backlog and the factory's open PRs with their
+checks, the last day's work, and what each host's health pass and babysitter said.
+
+**It is an issue because everyone already has access to one.** Every host has a GitHub
+login that can write issues, the team already has permission to read them, and there is
+no server, database, or account to run. Each host writes only its own comment, which holds
+its record as JSON, so hosts never overwrite each other; whoever reported last draws the
+issue's body from all the comments. Only comments by the accounts the factory trusts are
+read. The groomer skips the page if it is in the target repo, and closing the issue
+changes nothing. Delete a host's comment to forget it; one silent for two weeks is dropped.
+
+**The page is as fresh as the last report, not live to the second.** A host reports every
+15 minutes and at each end of a tick (`contrib/status/run.sh`, installed by
+`contrib/gcp/setup.sh` and `contrib/install-launchd.sh`). A tick run by hand or in Actions
+reports at its start and end with nothing to install. The times on the page are absolute
+because it does not redraw while you read it.
+
+**Two things look for trouble.** The engine checks what needs no judgment: a host gone
+silent, ticks failing or no longer starting, a full disk, a lost Claude login, a dead
+webhook. Every two hours a health pass (`factory health`) covers the rest: a Claude
+session on each host reads its logs and the state of the target repo, looking for work
+going round in circles, a check that blocks every PR, a decision that was never carried
+out. Its prompt is `contrib/status/prompt.md`. It can only read, it answers with a list,
+and that list replaces its last one, so what it stops reporting is resolved. It runs
+beside the babysitter and does not replace it: the babysitter acts, this one reports,
+including on a babysitter that has stopped.
+
+**Slack hears only what is urgent.** Put an incoming webhook in
+`FACTORY_SLACK_WEBHOOK_URL` in a host's `.env`; it is a secret and decides the channel, so
+it is not in the config. A finding is sent when it is `urgent`, says what to do, and has
+not been sent by any host in the last `renotifyHours`. The engine applies that, not the
+agent. One host sends each message: the one the problem is on, or another when its own
+webhook is missing or failing. One host down is not urgent while others work. No working
+tick anywhere for `stoppedHours` is; raise that where every host is a laptop that sleeps
+at night.
+
+**A dead fleet cannot report itself.** `.github/workflows/status.yml` looks at the page
+from Actions every hour (`factory report --watch`), so that the last host going down is
+noticed. It needs `FACTORY_GH_TOKEN` (or the App's secrets) able to write issues in
+`status.repo`, and `FACTORY_SLACK_WEBHOOK_URL` as a secret. A deployment that installs the
+engine as a package copies the workflow, with `npm install` for `npm ci` and
+`npx factory report --watch` for the last step.
+
+To turn it on: create or choose a private repo, give the hosts' GitHub login (or the App's
+installation) Issues read and write there, set `status.repo`, and run `factory check`.
+Hosts pick up the config on their next tick. A host set up before the page existed needs
+its scheduled jobs once: `contrib/gcp/provision.sh <name>` for a VM, or
+`contrib/install-launchd.sh` on a Mac. Until then it reports only around its ticks.
+
 ## Attribution and GitHub App identity
 
 When the factory files child issues, commits code, and opens pull requests under one
@@ -1463,7 +1533,9 @@ src/state.ts       capacity gate (open PRs + in-flight runs), outcome reconcilia
 src/controller.ts  the tick
 src/github.ts      thin `gh` CLI wrapper (supports both gh/PAT and GitHub App auth)
 src/telemetry.ts   JSONL groom/run/outcome log
-src/cli.ts         run / groom / select / env / simplify / review / deps / security / goals / status / token / abort
+src/fleet.ts       the status page's rules: what is wrong, what is urgent, who tells Slack, the page
+src/report.ts      a host's own record, the page on GitHub, the webhook, the health pass
+src/cli.ts         run / groom / select / env / simplify / review / deps / security / goals / status / report / health / token / abort
 ```
 
 Non-goals (V1, on purpose): custom agent runtime, custom sandboxes, multi-agent

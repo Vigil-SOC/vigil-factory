@@ -1,6 +1,8 @@
 #!/bin/zsh
 # Tell the operator something needs a human: a line in telemetry/babysit/ALERTS.md,
-# and on a Mac a notification too (the GCP host has only the file).
+# and on a Mac a notification too (the GCP host has only the file). The status
+# page shows the last day of that file; what is urgent enough for Slack is the
+# engine's call (src/fleet.ts), not this script's.
 # Usage: alert.sh "<title>" "<message>"
 set -u
 ENGINE="${0:A:h:h:h}"

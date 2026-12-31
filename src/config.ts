@@ -17,6 +17,10 @@ import { parseSeverity, type Severity } from './security.ts';
  */
 export interface AgentCredential { name: string; description: string }
 
+/** Holds the Slack incoming webhook the engine posts urgent findings to. The
+ *  engine alone: no agent is ever handed it. */
+export const SLACK_WEBHOOK_ENV = 'FACTORY_SLACK_WEBHOOK_URL';
+
 export interface FactoryConfig {
   repo: { owner: string; name: string; url: string };
   worker: {
@@ -113,6 +117,9 @@ export interface FactoryConfig {
      *  opened it: the review phase takes those up, where it runs, as it does a
      *  PR from outside. */
     goal: string;
+    /** The status page (`status.repo`): how hosts find the issue, and how the
+     *  groomer knows to leave it alone when it is in the target repo. */
+    status: string;
   };
   groom: {
     maxPerTick: number;
@@ -229,6 +236,24 @@ export interface FactoryConfig {
    *  vice versa during a migration. Both can also be set via `FACTORY_OPERATOR`
    *  and `FACTORY_GH_APP_SLUG`. */
   identity: { operator?: string; app?: string };
+  /** The shared status page: one GitHub issue in `repo` that every host running
+   *  this factory reports to, so nobody has to log in to one to see how it is.
+   *  Off while `repo` is unset. It names hosts and quotes their logs, so a
+   *  public `repo` is refused unless `public` says that is meant.
+   *  `stoppedHours` (default 6) is how long the whole fleet may go without a
+   *  working tick before that is urgent; raise it where every host is a laptop
+   *  that sleeps. `renotifyHours` (default 24) is how long Slack is left alone
+   *  about a problem it has been told of. `health` is the agentic pass each
+   *  host runs over its own logs: `model` names an entry in `worker.models`
+   *  Claude Code can run (unset, Sonnet), `maxMinutes` (default 20) bounds it.
+   *  Slack itself is FACTORY_SLACK_WEBHOOK_URL, since the URL is a secret. */
+  status: {
+    repo?: string;
+    public: boolean;
+    stoppedHours: number;
+    renotifyHours: number;
+    health: { enabled: boolean; model?: string; maxMinutes: number };
+  };
   telemetryDir: string;
   staleRunHours: number;
   /** The throttle, in one number: how many jobs may exist at once, counting
@@ -337,6 +362,7 @@ export function loadConfig(root: string = projectRoot): FactoryConfig {
   config.labels.grooming ??= 'factory:grooming';
   config.labels.reviewing ??= 'factory:reviewing';
   config.labels.goal ??= 'factory:goal';
+  config.labels.status ??= 'factory:status';
   if (config.groom.epicModel !== undefined && !config.worker.models[config.groom.epicModel]) {
     throw new Error(`groom.epicModel=${config.groom.epicModel} names no model in worker.models (has: ${Object.keys(config.worker.models).join(', ') || 'none'})`);
   }
@@ -411,6 +437,16 @@ export function loadConfig(root: string = projectRoot): FactoryConfig {
     const clean = String(config.identity.app).trim().replace(/^app\//i, '').replace(/\[bot\]$/i, '');
     if (!clean) throw new Error('identity.app must be a non-empty GitHub App slug');
     config.identity.app = clean;
+  }
+  config.status = { ...{ public: false, stoppedHours: 6, renotifyHours: 24 }, ...config.status, health: { ...{ enabled: true, maxMinutes: 20 }, ...config.status?.health } };
+  if (config.status.repo !== undefined && !(typeof config.status.repo === 'string' && /^[\w.-]+\/[\w.-]+$/.test(config.status.repo))) {
+    throw new Error(`status.repo: not an owner/repo: ${JSON.stringify(config.status.repo)}`);
+  }
+  for (const [name, n] of [['stoppedHours', config.status.stoppedHours], ['renotifyHours', config.status.renotifyHours], ['health.maxMinutes', config.status.health.maxMinutes]] as const) {
+    if (!(typeof n === 'number' && Number.isFinite(n) && n > 0)) throw new Error(`status.${name} must be a positive number, got ${JSON.stringify(n)}`);
+  }
+  if (config.status.health.model !== undefined && !config.worker.models[config.status.health.model]) {
+    throw new Error(`status.health.model=${config.status.health.model} names no model in worker.models (has: ${Object.keys(config.worker.models).join(', ') || 'none'})`);
   }
   config.environment ??= { enabled: true, maxPrsPerPass: 3 };
   config.environment.maxPrsPerPass ??= 3;

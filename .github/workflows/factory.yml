@@ -110,6 +110,9 @@ jobs:
           FACTORY_GH_APP_PRIVATE_KEY: ${{ secrets.FACTORY_GH_APP_PRIVATE_KEY }}
           FACTORY_GH_APP_INSTALLATION_ID: ${{ secrets.FACTORY_GH_APP_INSTALLATION_ID }}
           FACTORY_OPERATOR: ${{ vars.FACTORY_OPERATOR }}
+          # Slack webhook for urgent findings on the status page (status.repo in
+          # factory.config.json). The engine's own; agents are never handed it.
+          FACTORY_SLACK_WEBHOOK_URL: ${{ secrets.FACTORY_SLACK_WEBHOOK_URL }}
           # Credentials handed to the coding agents (worker.agentEnv in
           # factory.config.json). Cursor agents get them as session env vars;
           # claude-code agents inherit them from this step. One unset here is

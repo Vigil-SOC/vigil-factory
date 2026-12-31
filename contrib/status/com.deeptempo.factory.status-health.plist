@@ -1,0 +1,16 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" "http://www.apple.com/DTDs/PropertyList-1.0.dtd">
+<plist version="1.0">
+<dict>
+  <key>Label</key><string>com.deeptempo.factory.status-health</string>
+  <key>ProgramArguments</key>
+  <array><string>/Users/armstrongflg/vigil-factory/contrib/status/run.sh</string><string>health</string></array>
+  <key>WorkingDirectory</key><string>/Users/armstrongflg/vigil-factory</string>
+  <!-- Every two hours, the tick's own interval. -->
+  <key>StartInterval</key><integer>7200</integer>
+  <key>RunAtLoad</key><true/>
+  <key>StandardOutPath</key><string>/Users/armstrongflg/vigil-factory/telemetry/status/launchd.stdout.log</string>
+  <key>StandardErrorPath</key><string>/Users/armstrongflg/vigil-factory/telemetry/status/launchd.stderr.log</string>
+  <key>ProcessType</key><string>Background</string>
+</dict>
+</plist>

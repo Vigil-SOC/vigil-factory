@@ -6,6 +6,7 @@
 # GH_TOKEN is the VM's own: a token scoped to the factory's repos, appended on
 # the VM by hand (see contrib/gcp/README.md). This script never sends one, and
 # keeps the one already on the VM when it replaces the rest of the file.
+# FACTORY_HOST, the VM's name on the status page, is likewise its own.
 # Usage: contrib/gcp/push-env.sh <instance-name>
 set -euo pipefail
 NAME="${1:?usage: push-env.sh <instance-name>}"
@@ -23,13 +24,13 @@ G=(--project "$PROJECT" --zone "$ZONE" --tunnel-through-iap --quiet)
 umask 077
 tmp="$(mktemp)"
 trap 'rm -f "$tmp"' EXIT
-grep -vE '^[[:space:]]*(GH_TOKEN|GITHUB_TOKEN|FACTORY_GH_APP_ID|FACTORY_GH_APP_PRIVATE_KEY|FACTORY_GH_APP_PRIVATE_KEY_PATH|FACTORY_GH_APP_INSTALLATION_ID)[[:space:]]*=' "$ROOT/.env" > "$tmp" || true
+grep -vE '^[[:space:]]*(GH_TOKEN|GITHUB_TOKEN|FACTORY_GH_APP_ID|FACTORY_GH_APP_PRIVATE_KEY|FACTORY_GH_APP_PRIVATE_KEY_PATH|FACTORY_GH_APP_INSTALLATION_ID|FACTORY_HOST)[[:space:]]*=' "$ROOT/.env" > "$tmp" || true
 
 gcloud compute ssh "$NAME" "${G[@]}" --command "mkdir -p ~/$DIR_NAME && rm -f /tmp/factory.env"
 gcloud compute scp "$tmp" "$NAME:/tmp/factory.env" "${G[@]}"
 gcloud compute ssh "$NAME" "${G[@]}" --command "f=~/$DIR_NAME/.env"'
   set -e; umask 077
-  { cat /tmp/factory.env; grep -E "^[[:space:]]*(GH_TOKEN|FACTORY_GH_APP_ID|FACTORY_GH_APP_PRIVATE_KEY|FACTORY_GH_APP_PRIVATE_KEY_PATH|FACTORY_GH_APP_INSTALLATION_ID)[[:space:]]*=" "$f" 2>/dev/null || true; } > "$f.new"
+  { cat /tmp/factory.env; grep -E "^[[:space:]]*(GH_TOKEN|FACTORY_GH_APP_ID|FACTORY_GH_APP_PRIVATE_KEY|FACTORY_GH_APP_PRIVATE_KEY_PATH|FACTORY_GH_APP_INSTALLATION_ID|FACTORY_HOST)[[:space:]]*=" "$f" 2>/dev/null || true; } > "$f.new"
   install -m 600 "$f.new" "$f"; rm -f "$f.new" /tmp/factory.env
   grep -qE "^[[:space:]]*(GH_TOKEN|FACTORY_GH_APP_ID)[[:space:]]*=[[:space:]]*[^[:space:]]" "$f" \
     && echo "kept the GitHub credentials already on the VM" \

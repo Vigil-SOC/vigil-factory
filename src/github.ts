@@ -67,7 +67,7 @@ async function ghEnv(): Promise<NodeJS.ProcessEnv | undefined> {
 }
 
 /** Same as `gh`, but feeds `input` on stdin — for bodies too long for argv. */
-async function ghStdin(args: string[], input: string): Promise<string> {
+export async function ghStdin(args: string[], input: string): Promise<string> {
   const env = await ghEnv();
   return new Promise((res, rej) => {
     const child = spawn('gh', args, env ? { env } : undefined);

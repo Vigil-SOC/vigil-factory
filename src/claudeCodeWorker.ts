@@ -51,6 +51,7 @@ import {
   type CursorEnvironment,
 } from './container.ts';
 import { isMultiValuedTrailer } from './attribution.ts';
+import { SLACK_WEBHOOK_ENV } from './config.ts';
 import { ghCommitIdentity } from './github.ts';
 import { GITHUB_APP_SECRET_ENV_VARS } from './githubApp.ts';
 import {
@@ -613,7 +614,7 @@ export class ClaudeCodeWorker implements CodingWorker {
    *  env also marks everything it starts as its session's. */
   private childEnv(sessionId?: string): NodeJS.ProcessEnv {
     const env: NodeJS.ProcessEnv = { ...process.env };
-    for (const secret of GITHUB_APP_SECRET_ENV_VARS) delete env[secret];
+    for (const secret of [...GITHUB_APP_SECRET_ENV_VARS, SLACK_WEBHOOK_ENV]) delete env[secret];
     if (this.currentGhToken) {
       env['GH_TOKEN'] = this.currentGhToken;
       env['GITHUB_TOKEN'] = this.currentGhToken;

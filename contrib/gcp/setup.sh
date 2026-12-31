@@ -1,8 +1,14 @@
 #!/bin/bash
 # Make this Ubuntu 24.04 VM a factory host: Docker, Node 24, gh, Claude Code,
+<<<<<<< HEAD
 # the factory checkout, and cron entries for contrib/gcp/tick.sh, babysit.sh,
 # and prune.sh. Runs as the login user (with sudo), from provision.sh; safe to
 # re-run.
+=======
+# the factory checkout, and cron entries for contrib/gcp/tick.sh, babysit.sh and
+# contrib/status/run.sh. Runs as the
+# login user (with sudo), from provision.sh; safe to re-run.
+>>>>>>> bfdf373 (feat(status): centralized GitHub issue status page, agentic health pass, and urgent Slack alerts)
 # FACTORY_REPO=<owner/name> is the factory repo this host runs (provision.sh
 # passes its own checkout's); the checkout is ~/<repo name>, so a second
 # factory on the same host gets a directory and cron entries of its own.
@@ -104,10 +110,16 @@ install_cron() {
   # scratch never fill the 200 GB root disk. A host-wide lock keeps multiple
   # factories on the same VM from overlapping.
   local prune="12 * * * * $gcp/prune.sh >> $DIR/telemetry/cron.stdout.log 2>&1"
+  # The status page: a report every 15 minutes and a health pass every two
+  # hours. Both do nothing until factory.config.json names a status.repo, so
+  # turning the page on needs no change here. See contrib/status/run.sh.
+  local status="${gcp%/gcp}/status/run.sh"
+  local beat="*/15 * * * * $status report >> $DIR/telemetry/cron.stdout.log 2>&1"
+  local health="20 */2 * * * $status health >> $DIR/telemetry/cron.stdout.log 2>&1"
   # Only this checkout's entries are replaced: another factory's stay. Every
   # entry of this one logs to its own telemetry directory, wherever its
   # scripts are.
-  { crontab -l 2>/dev/null | grep -vF ">> $DIR/telemetry/cron.stdout.log" || true; echo "$tick"; echo "$prune"
+  { crontab -l 2>/dev/null | grep -vF ">> $DIR/telemetry/cron.stdout.log" || true; echo "$tick"; echo "$prune"; echo "$beat"; echo "$health"
     if [[ "${FACTORY_BABYSIT:-1}" != 0 ]]; then echo "$sit1"; echo "$sit2"; fi; } | crontab -
 }
 

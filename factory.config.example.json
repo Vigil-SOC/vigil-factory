@@ -70,6 +70,15 @@
   "tests": {
     "keep": false
   },
+  "status": {
+    "public": false,
+    "stoppedHours": 6,
+    "renotifyHours": 24,
+    "health": {
+      "enabled": true,
+      "maxMinutes": 20
+    }
+  },
   "telemetryDir": "telemetry",
   "staleRunHours": 24,
   "maxConcurrentJobs": 1

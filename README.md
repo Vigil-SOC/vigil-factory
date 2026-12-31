@@ -49,6 +49,11 @@ files: `factory.config.json`, which points it at `Vigil-SOC/vigil`, and
 - **Leaves the throttle with people.** A person merges what the factory builds, and
   one number (`maxConcurrentJobs`) sets how much work can be in flight at once.
 
+- **Says how it is.** Optionally, every host reports to one GitHub issue: a page to
+  bookmark, showing which hosts are up, what is being built, and what is wrong. An agent
+  on each host reads its logs every two hours for what a healthcheck would miss, and only
+  what needs a person now goes to Slack.
+
 State lives on GitHub in labels and comments. The factory keeps no database.
 
 ## Running it

@@ -1,0 +1,40 @@
+name: factory-status
+
+# Looks at the status page from outside the fleet. A host that dies cannot say
+# so, and when the last one dies nobody else is left to: this redraws the page
+# and tells Slack the factory has stopped. It runs no factory and no agent.
+# Does nothing until factory.config.json names a status.repo.
+on:
+  schedule:
+    - cron: '41 * * * *'
+  workflow_dispatch: {}
+
+concurrency:
+  group: factory-status
+  cancel-in-progress: false
+
+permissions:
+  contents: read
+
+jobs:
+  watch:
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    steps:
+      - uses: actions/checkout@v4
+      - id: page
+        run: echo "repo=$(jq -r '.status.repo // empty' factory.config.json 2>/dev/null)" >> "$GITHUB_OUTPUT"
+      - if: steps.page.outputs.repo != ''
+        uses: actions/setup-node@v4
+        with:
+          node-version: 24
+      - if: steps.page.outputs.repo != ''
+        run: npm ci
+      - if: steps.page.outputs.repo != ''
+        run: npm run factory -- report --watch
+        env:
+          GH_TOKEN: ${{ secrets.FACTORY_GH_TOKEN }}
+          FACTORY_GH_APP_ID: ${{ secrets.FACTORY_GH_APP_ID }}
+          FACTORY_GH_APP_PRIVATE_KEY: ${{ secrets.FACTORY_GH_APP_PRIVATE_KEY }}
+          FACTORY_GH_APP_INSTALLATION_ID: ${{ secrets.FACTORY_GH_APP_INSTALLATION_ID }}
+          FACTORY_SLACK_WEBHOOK_URL: ${{ secrets.FACTORY_SLACK_WEBHOOK_URL }}

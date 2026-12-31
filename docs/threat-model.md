@@ -19,6 +19,8 @@ something, and the design assumes it can be.
 | `worker.agentEnv` credentials | Same | Spend, and whatever the named service allows |
 | The target repository | GitHub | Its default branch, releases, and every secret its own workflows can read |
 | The machine running a tick | The `claude-code` worker, and the Actions runner | Whatever that machine can reach |
+| `FACTORY_SLACK_WEBHOOK_URL` | Actions secret; `.env` | Post to one Slack channel |
+| The status page | An issue in `status.repo` | Host names, operators, and extracts from their logs |
 | The `telemetry` branch | This repo | Spend, run history, and the GitHub logins of contributors |
 
 ## Who the factory trusts
@@ -43,6 +45,7 @@ PR authors, commenters, fork owners, and the reporters of security advisories.
 | A PR's description, comments, diff and branch | The review agent | Yes: it builds and runs the PR to verify it |
 | Dependabot and code-scanning alerts | The deps and security agents | No, but the alert text is a model input |
 | Privately reported advisories | The security agent | No; the prompt treats a report as a claim to check |
+| A host's logs, and the issues and PRs they name | The health pass | No: it is allowed only commands that read, and its answer is text on the status page |
 | Files in the target repo, including `.mcp.json` | Every agent | `.mcp.json` declares MCP servers the `claude-code` worker will start |
 
 Any issue filed on the target repo is groomed. There is no filter on who filed it.
@@ -100,6 +103,16 @@ an issue is trusted only when the issue was filed by a trusted author (runner, o
 member, or bot), so an external issue author cannot spoof attribution. The requester's
 `Co-authored-by:` trailer follows the same resolution: an external author can be credited
 for an issue they filed and the factory built, never for someone else's.
+
+**The status page is kept from strangers.** The page quotes logs, so the engine refuses a
+public `status.repo` unless `status.public` says otherwise. It reads host records only from
+comments by trusted accounts, and clears known secret values and anything shaped like a
+credential from all it publishes (`src/fleet.ts`, `redact`). The health agent runs with an
+allowlist of read-only commands, without the App's key, the Slack webhook, or
+`worker.agentEnv`; coding agents on the host are not given the webhook either
+(`src/claudeCodeWorker.ts`). It cannot post to Slack: the engine decides what is sent. An
+injected instruction could still make it write something false on the page, or have the
+engine send a false alarm.
 
 **State is on GitHub.** The factory keeps no database; its decisions are labels and
 signed comments anyone can read and audit.

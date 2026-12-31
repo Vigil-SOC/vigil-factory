@@ -136,6 +136,18 @@ OS Login maps your Google identity to a Linux user (`sam@deeptempo.ai` is
 for sudo) on the project or the instance, and `roles/iap.tunnelResourceAccessor` for
 the tunnel. Anyone with OS Login can read the tokens in `.env`.
 
+## The status page
+
+Every host reports to one GitHub issue where `status.repo` is set in
+`factory.config.json`, and that is the place to look first: it needs no access to the VM.
+`setup.sh` installs its two cron entries, `contrib/status/run.sh report` every 15 minutes
+and `contrib/status/run.sh health` every two hours; both log to
+`telemetry/status/status.log`. A VM set up before they existed gets them from
+`contrib/gcp/provision.sh <name>` again. For Slack, put `FACTORY_SLACK_WEBHOOK_URL` in your
+`.env` before `push-env.sh`. `FACTORY_HOST` in the VM's `.env` changes its name on the page
+from its hostname; `push-env.sh` leaves that one alone. See
+[docs/how-it-works.md](../../docs/how-it-works.md#the-status-page).
+
 ## Reading the alerts and the journal from your laptop
 
 The checkout lives in the operator's home on the host, readable to every OS Login user

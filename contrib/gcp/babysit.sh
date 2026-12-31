@@ -41,6 +41,8 @@ elif [[ -z "${GH_TOKEN:-}" ]]; then
   exit 3
 fi
 export DISABLE_AUTOUPDATER=1
+# Slack hears from the engine alone (factory report), never from a session.
+unset FACTORY_SLACK_WEBHOOK_URL
 
 live_tick() {
   kill -0 "$(cat "$ROOT/telemetry/.tick-gcp.pid" 2>/dev/null)" 2>/dev/null

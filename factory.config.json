@@ -113,6 +113,9 @@
     "groom": true,
     "implement": false
   },
+  "status": {
+    "repo": "Vigil-SOC/operations"
+  },
   "telemetryDir": "telemetry",
   "staleRunHours": 24,
   "maxConcurrentJobs": 3
