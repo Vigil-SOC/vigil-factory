@@ -11,6 +11,11 @@ ENGINE="$(cd "$(dirname "$0")/../.." && pwd)"
 ROOT="${ENGINE%%/node_modules/*}"
 export PATH="$HOME/.local/bin:/opt/homebrew/bin:/usr/local/bin:/usr/bin:/bin"
 export DISABLE_AUTOUPDATER=1
+# Scheduled Mac and GCP hosts run the claude-code worker (matching tick.sh and
+# tick-claude-code.sh); .env or an explicit FACTORY_WORKER still overrides it.
+if [[ -z "${FACTORY_WORKER:-}" ]] && ! grep -qE '^[[:space:]]*FACTORY_WORKER[[:space:]]*=' "$ROOT/.env" 2>/dev/null; then
+  export FACTORY_WORKER=claude-code
+fi
 cd "$ROOT" || exit 1
 mkdir -p telemetry/status
 case "${1:-}" in

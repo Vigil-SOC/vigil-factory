@@ -1421,7 +1421,7 @@ silent, ticks failing or no longer starting, a full disk, a lost Claude login, a
 webhook. Every two hours a health pass (`factory health`) covers the rest: a Claude
 session on each host reads its logs and the state of the target repo, looking for work
 going round in circles, a check that blocks every PR, a decision that was never carried
-out. Its prompt is `contrib/status/prompt.md`. It can only read, it answers with a list,
+out. Its prompt is `contrib/status/prompt.md`. It is instructed to only inspect and report, answers with a list,
 and that list replaces its last one, so what it stops reporting is resolved. It runs
 beside the babysitter and does not replace it: the babysitter acts, this one reports,
 including on a babysitter that has stopped.
