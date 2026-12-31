@@ -1,14 +1,8 @@
 #!/bin/bash
 # Make this Ubuntu 24.04 VM a factory host: Docker, Node 24, gh, Claude Code,
-<<<<<<< HEAD
 # the factory checkout, and cron entries for contrib/gcp/tick.sh, babysit.sh,
-# and prune.sh. Runs as the login user (with sudo), from provision.sh; safe to
-# re-run.
-=======
-# the factory checkout, and cron entries for contrib/gcp/tick.sh, babysit.sh and
-# contrib/status/run.sh. Runs as the
-# login user (with sudo), from provision.sh; safe to re-run.
->>>>>>> bfdf373 (feat(status): centralized GitHub issue status page, agentic health pass, and urgent Slack alerts)
+# prune.sh, and contrib/status/run.sh. Runs as the login user (with sudo), from
+# provision.sh; safe to re-run.
 # FACTORY_REPO=<owner/name> is the factory repo this host runs (provision.sh
 # passes its own checkout's); the checkout is ~/<repo name>, so a second
 # factory on the same host gets a directory and cron entries of its own.
